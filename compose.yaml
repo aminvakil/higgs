@@ -1,8 +1,7 @@
 ---
 services:
   higgs:
-    build: .
-    image: higgs:local
+    image: ghcr.io/aminvakil/higgs:latest
     restart: always
     init: true
     environment:

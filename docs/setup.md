@@ -28,7 +28,7 @@ before login. Use the device-code option for login inside the container.
 
 ```sh
 mkdir -p -m 700 .pi
-docker compose build
+docker compose pull
 docker compose run --rm --no-deps -w /home/node/.pi higgs pi-ai login openai-codex
 docker compose up -d
 ```
