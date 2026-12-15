@@ -33,9 +33,21 @@ jobs:
         with:
           ignore: DL3018,DL3066
 
+      - name: Lint sandbox Dockerfile
+        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: Dockerfile.sandbox
+
   publish:
-    name: Push to GHCR
+    name: Push ${{ matrix.image }} to GHCR
     needs: check
+    strategy:
+      matrix:
+        include:
+          - image: higgs
+            dockerfile: Dockerfile
+          - image: higgs-sandbox
+            dockerfile: Dockerfile.sandbox
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -43,7 +55,7 @@ jobs:
       attestations: write
       id-token: write
     env:
-      IMAGE_NAME: ghcr.io/aminvakil/higgs
+      IMAGE_NAME: ghcr.io/aminvakil/${{ matrix.image }}
     steps:
       - name: Check out the codebase
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,6 +79,8 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
+          file: ${{ matrix.dockerfile }}
+          pull: true
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

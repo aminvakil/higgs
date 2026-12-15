@@ -1,6 +1,6 @@
 FROM node:26-alpine
 
-RUN apk add --no-cache bash ca-certificates git python3
+RUN apk add --no-cache bash ca-certificates git openssh-client-default openssh-keygen python3
 
 WORKDIR /app
 COPY package.json package-lock.json ./
