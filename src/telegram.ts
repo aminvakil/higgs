@@ -1,9 +1,9 @@
-import { realpath, stat } from "node:fs/promises";
-import { resolve, sep } from "node:path";
+import { basename, sep } from "node:path";
 import { Bot, BotError, GrammyError, HttpError, InputFile } from "grammy";
 import type { Message } from "grammy/types";
 import { awaitWithContext, BACKGROUND_CONTEXT as ctx, withAbortSignal } from "@earendil-works/chord/context";
 import { defineDoc, defineTool, LiveDoc, ROOT_CONVERSATION_ID, type Harness } from "@earendil-works/pi-durable";
+import { getOrThrow, type ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { obj, str } from "@earendil-works/pi-schema";
 import { log } from "./logging.ts";
 
@@ -79,8 +79,8 @@ export function telegram(token: string, owner: number) {
     async send(text: string, signal: AbortSignal) {
       confirm(await bot.api.sendRichMessage(owner, { markdown: text }, {}, signal as ApiSignal), "sendRichMessage");
     },
-    async sendFile(path: string, signal: AbortSignal) {
-      confirm(await bot.api.sendDocument(owner, new InputFile(path), {}, signal as ApiSignal), "sendDocument");
+    async sendFile(file: InputFile, signal: AbortSignal) {
+      confirm(await bot.api.sendDocument(owner, file, {}, signal as ApiSignal), "sendDocument");
     },
   };
 }
@@ -193,23 +193,35 @@ export function outgoing(harness: Harness, client: ReturnType<typeof telegram>) 
       void live.closed.then(() => stop?.());
     },
     send: (text: string, signal: AbortSignal) => send(s => client.send(text, s), signal),
-    sendFile: (path: string, signal?: AbortSignal) => send(s => client.sendFile(path, s), signal),
+    sendFile: (file: InputFile, signal?: AbortSignal) => send(s => client.sendFile(file, s), signal),
   };
 }
 
-export function fileTool(workspace: string, send: ReturnType<typeof outgoing>["sendFile"]) {
+export function fileTool(env: ExecutionEnv, send: ReturnType<typeof outgoing>["sendFile"]) {
   return defineTool({
     name: "send_file",
     description: "Send a requested file from the workspace to the owner as a Telegram document.",
     parameters: obj({ path: str() }),
     async execute({ path }, _, context) {
-      const file = await realpath(resolve(workspace, path));
-      if (!file.startsWith(workspace + sep) || !(await stat(file)).isFile()) {
-        throw new Error("Choose a regular file inside the workspace");
+      const file = getOrThrow(await env.canonicalPath(path, context));
+      if (!file.startsWith(env.cwd + sep)) throw new Error("Choose a regular file inside the workspace");
+      const reader = getOrThrow(await env.openBinaryReader(file, { noFollow: true }, context));
+      async function* contents() {
+        let offset = 0;
+        for (;;) {
+          const chunk = getOrThrow(await reader.read(offset, 256 * 1024, context));
+          if (!chunk.length) return;
+          yield chunk;
+          offset += chunk.length;
+        }
       }
-      const until = await send(file, context.abortSignal);
-      if (until !== undefined) return { kind: "sleep", until };
-      return { output: [{ type: "text", text: "Sent." }] };
+      try {
+        const until = await send(new InputFile(contents(), basename(file)), context.abortSignal);
+        if (until !== undefined) return { kind: "sleep", until };
+        return { output: [{ type: "text", text: "Sent." }] };
+      } finally {
+        await reader.close(ctx);
+      }
     },
   });
 }

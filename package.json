@@ -12,6 +12,7 @@
     "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@earendil-works/pi-durable": "1.10.0",
+    "@earendil-works/pi-env": "1.10.0",
     "@earendil-works/pi-schema": "1.10.0",
     "croner": "11.1.0",
     "grammy": "1.48.0",

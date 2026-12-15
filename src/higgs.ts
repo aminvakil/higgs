@@ -1,14 +1,14 @@
-import { mkdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as ctx, withAbortSignal, withCancel } from "@earendil-works/chord/context";
 import {
   configure, createRegistry, defineDoc, defineExtension, defineTask, Harness, InboxDoc, LiveDoc,
   ResetEntry, ROOT_CONVERSATION_ID, wrapTool, type AgentChange, type HarnessOptions, type SubmissionId,
 } from "@earendil-works/pi-durable";
-import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import { getOrThrow } from "@earendil-works/pi-durable/env";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools, createBashTool } from "@earendil-works/pi-durable/tools";
 import { background, completed, delivery, Outbox } from "./delivery.ts";
+import type { execution } from "./execution.ts";
 import { log, logging } from "./logging.ts";
 import { backlog, checkTimers, scheduler, timerKind } from "./schedule.ts";
 import { personal } from "./skills.ts";
@@ -23,21 +23,19 @@ const Identity = defineDoc<{ botId: number; ownerId: number }>({
 
 type Options = Pick<HarnessOptions, "models" | "onReport"> & {
   home: string;
+  tools: Awaited<ReturnType<typeof execution>>;
   agent: AgentChange;
   telegram: ReturnType<typeof telegram>;
 };
 
-export async function openHiggs({ home, models, agent, telegram, onReport }: Options) {
+export async function openHiggs({ home, tools, models, agent, telegram, onReport }: Options) {
   const botId = telegram.bot.botInfo.id;
   const ownerId = telegram.owner;
+  const { env } = tools;
   for (const name of ["workspace", "skills", "scripts"]) {
-    await mkdir(join(home, name), { recursive: true });
+    getOrThrow(await env.createDir(join(tools.root, name), { recursive: true }, ctx));
   }
-  const workspace = await realpath(join(home, "workspace"));
-  const env = new NodeExecutionEnv({
-    cwd: workspace,
-    shellEnv: { TELEGRAM_BOT_TOKEN: undefined },
-  });
+  env.cwd = getOrThrow(await env.canonicalPath(env.cwd, ctx));
   const registry = createRegistry();
   registry.install(CodingTools);
   registry.install(logging);
@@ -58,7 +56,7 @@ export async function openHiggs({ home, models, agent, telegram, onReport }: Opt
       };
     })],
   }));
-  const instructions = personal(home);
+  const instructions = personal(home, tools.root, env);
   registry.install(instructions);
   const harness: Harness = await Harness.open(await openNodeSqliteStorage(join(home, "session.sqlite")), {
     registry, models, env: () => env,
@@ -105,10 +103,10 @@ export async function openHiggs({ home, models, agent, telegram, onReport }: Opt
   const reply = delivery(harness, sender.send);
   const scheduling = scheduler(harness, reply);
   registry.install(defineExtension({
-    name: "higgs.telegram", tasks: [reply], tools: [fileTool(workspace, sender.sendFile)],
+    name: "higgs.telegram", tasks: [reply], tools: [fileTool(env, sender.sendFile)],
   }));
   registry.install(scheduling);
-  await root.configure({ ...agent, cwd: workspace, maxTurns: agent.maxTurns ?? 32 }, ctx);
+  await root.configure({ ...agent, cwd: env.cwd, maxTurns: agent.maxTurns ?? 32 }, ctx);
   // A crash can land between removing a job and marking its timer aborted.
   // Finish those cancellations before any scheduled work can resume.
   const timers = await harness.commit(checkTimers, ctx);
@@ -207,12 +205,6 @@ export async function openHiggs({ home, models, agent, telegram, onReport }: Opt
       const submission = await admit(requestId, message, context);
       if (submission !== undefined) log("info", "Message received", { id: messageId, submission });
     },
-    async close() {
-      try {
-        await harness.close(ctx);
-      } finally {
-        await env.cleanup(ctx);
-      }
-    },
+    close: () => harness.close(ctx),
   };
 }

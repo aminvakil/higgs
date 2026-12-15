@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { execution } from "./execution.ts";
 import { openHiggs } from "./higgs.ts";
 import { log } from "./logging.ts";
 import { loadModel } from "./models.ts";
@@ -13,8 +14,9 @@ const { bot } = client;
 const startupSignal = AbortSignal.timeout(15_000) as Parameters<typeof bot.api.getMe>[0];
 bot.botInfo = await bot.api.getMe(startupSignal).catch(rethrowTelegram);
 if (!Number.isSafeInteger(bot.botInfo.id) || bot.botInfo.id <= 0) throw new Error("Invalid Telegram getMe result");
+await using tools = await execution(home);
 const higgs = await openHiggs({
-  home, models, agent, telegram: client,
+  home, tools, models, agent, telegram: client,
   onReport(report) {
     const task = "task" in report ? report.task : undefined;
     const { error } = report;
