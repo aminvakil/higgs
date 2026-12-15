@@ -1,12 +1,12 @@
 import { contentText } from "@earendil-works/pi-ai";
 import {
-  AssistantEntry, defineDoc, defineTask, LiveDoc,
-  type Harness, type SubmissionId, type TaskId,
+  AssistantEntry, defineDoc, defineTask, LiveDoc, ResetEntry,
+  type Harness, type SubmissionId, type TaskId, type Tx,
 } from "@earendil-works/pi-durable";
 import { log } from "./logging.ts";
 import { TelegramFailure, type outgoing } from "./telegram.ts";
 
-const Outbox = defineDoc<{ tail?: TaskId }>({
+export const Outbox = defineDoc<{ tail?: TaskId; interrupted?: Record<string, true> }>({
   kind: "higgs.outbox", scope: "session", version: 1,
   initial: () => ({}), checkpointWhen: () => true,
 });
@@ -18,6 +18,13 @@ type State =
 const firstChunk = { phase: "send", offset: 0, retries: 0 } as const;
 export const completed = { status: "terminal", outcome: { status: "completed", result: null } } as const;
 export const background = { ownership: { kind: "conversation" }, background: true } as const;
+
+async function replySource(tx: Tx, id: SubmissionId) {
+  const result = await tx.submission(id);
+  if (result?.type === "input") return result;
+  if (result?.type === "write" && result.status === "done" && await tx.entry(ResetEntry, result.entry)) return result;
+  throw new Error("Missing reply input or completed reset");
+}
 
 export function delivery(harness: Harness, send: ReturnType<typeof outgoing>["send"]) {
   const reply = defineTask<Reply, State, null>({
@@ -33,18 +40,22 @@ export function delivery(harness: Harness, send: ReturnType<typeof outgoing>["se
       // Admission precedes task creation, so this task can't be the notification target.
       // Wait on the generation observed with the submission, including across tool rounds.
       settle: (task, runtime, context) => runtime.commit(async tx => {
-        const input = await tx.submission(task.input.submission);
-        if (input?.type !== "input") throw new Error("Missing reply input");
+        const input = await replySource(tx, task.input.submission);
         if (input.status === "queued" || input.status === "placed") {
           const { run } = await tx.doc(LiveDoc, input.conversationId);
           if (!run) throw new Error(`No active run for pending input ${input.id}`);
           return { status: "waiting", on: [run.taskId], policy: "allSettled", checkpoint: task.state.checkpoint };
         }
+        const outbox = await tx.doc(Outbox);
+        // /new confirms once. Keep answers that finished before the abort and report unrelated failures.
+        if (outbox.interrupted?.[input.id]) {
+          delete outbox.interrupted[input.id];
+          if (input.reason === "aborted") return completed;
+        }
         if (input.status === "unanswered") {
           log("error", "Input unanswered", { submission: input.id, reason: input.reason });
         }
         // Only settled replies take a place in Telegram's send order.
-        const outbox = await tx.doc(Outbox);
         const after = outbox.tail;
         outbox.tail = task.id;
         return after === undefined ? { status: "running", checkpoint: firstChunk }
@@ -56,8 +67,7 @@ export function delivery(harness: Harness, send: ReturnType<typeof outgoing>["se
         checkpoint: firstChunk,
       }), context),
       async send(task, runtime, context) {
-        const result = await harness.commit(tx => tx.submission(task.input.submission), context);
-        if (result?.type !== "input") throw new Error("Missing reply input");
+        const result = await harness.commit(tx => replySource(tx, task.input.submission), context);
         if (result.status === "queued" || result.status === "placed") {
           // Older versions queued some replies before settlement. Release their old
           // position and let a normal reply wait without blocking ready messages.
@@ -69,6 +79,8 @@ export function delivery(harness: Harness, send: ReturnType<typeof outgoing>["se
         let text: string;
         if (result.status === "unanswered") {
           text = "I couldn't complete that request. Reason: " + result.reason;
+        } else if (result.type === "write") {
+          text = "Started a new conversation.";
         } else {
           const entry = await harness.commit(tx => tx.entry(AssistantEntry, result.answer), context);
           const messages = entry?.model;

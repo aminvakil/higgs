@@ -19,6 +19,12 @@ Higgs reads this optional file before each model request. The `<preferences>`
 section of pi-durable's system prompt includes these instructions for both
 Telegram chats and scheduled runs. Edits take effect without a restart.
 
+## Telegram commands
+
+Send `/new` on its own to stop the current request, cancel queued requests, and
+start with an empty chat context. Earlier messages stay in SQLite. Scheduled jobs,
+completed replies awaiting delivery, workspace files, and preferences are preserved.
+
 ## Logging
 
 Set `LOG_LEVEL` in `.env`. Each level includes the ones above it:

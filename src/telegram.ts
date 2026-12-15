@@ -7,6 +7,8 @@ import { defineDoc, defineTool, LiveDoc, ROOT_CONVERSATION_ID, type Harness } fr
 import { obj, str } from "@earendil-works/pi-schema";
 import { log } from "./logging.ts";
 
+export type OwnerMessage = { type: "input"; content: string } | { type: "new" };
+
 export function telegram(token: string, owner: number) {
   if (!token || !Number.isSafeInteger(owner) || owner <= 0) {
     throw new Error("Set TELEGRAM_BOT_TOKEN and a positive numeric TELEGRAM_USER_ID");
@@ -22,13 +24,14 @@ export function telegram(token: string, owner: number) {
   }
   return {
     bot, owner,
-    listen(receive: (id: number | string, text: string) => Promise<void>) {
+    listen(receive: (id: number | string, message: OwnerMessage) => Promise<void>) {
       bot.on("message:text", async ctx => {
         const { chat, from, message_id, text } = ctx.message;
         if (chat.type !== "private" || chat.id !== owner || from.id !== owner || from.is_bot) return;
         if (!Number.isSafeInteger(message_id) || message_id < 0) throw new Error("Invalid Telegram message ID");
         // Ephemeral messages all have message_id 0. Redeliveries keep their update ID.
-        await receive(message_id === 0 ? "update:" + ctx.update.update_id : message_id, text);
+        const id = message_id === 0 ? "update:" + ctx.update.update_id : message_id;
+        await receive(id, ctx.hasCommand("new") && !ctx.match ? { type: "new" } : { type: "input", content: text });
       });
     },
     async poll(signal: AbortSignal) {

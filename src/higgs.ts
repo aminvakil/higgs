@@ -3,16 +3,16 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT as ctx, withAbortSignal, withCancel } from "@earendil-works/chord/context";
 import {
   configure, createRegistry, defineDoc, defineExtension, defineTask, Harness, InboxDoc, LiveDoc,
-  ROOT_CONVERSATION_ID, wrapTool, type AgentChange, type HarnessOptions, type SubmissionId,
+  ResetEntry, ROOT_CONVERSATION_ID, wrapTool, type AgentChange, type HarnessOptions, type SubmissionId,
 } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools, createBashTool } from "@earendil-works/pi-durable/tools";
-import { background, completed, delivery } from "./delivery.ts";
+import { background, completed, delivery, Outbox } from "./delivery.ts";
 import { log, logging } from "./logging.ts";
 import { backlog, checkTimers, scheduler, timerKind } from "./schedule.ts";
 import { personal } from "./skills.ts";
-import { fileTool, outgoing, type telegram } from "./telegram.ts";
+import { fileTool, outgoing, type OwnerMessage, type telegram } from "./telegram.ts";
 
 const shellTimeout = 300;
 const timeoutDescription = `Default and maximum timeout: ${shellTimeout} seconds.`;
@@ -124,7 +124,7 @@ export async function openHiggs({ home, models, agent, telegram, onReport }: Opt
   }
 
   // Polling is sequential. Finish admission even if shutdown starts during the commit.
-  async function admit(requestId: string, content: string, context = ctx) {
+  async function admit(requestId: string, message: OwnerMessage, context = ctx) {
     while (true) {
       context.abortSignal?.throwIfAborted();
       const result = await root.commit(async tx => {
@@ -133,7 +133,10 @@ export async function openHiggs({ home, models, agent, telegram, onReport }: Opt
         // Conversation abort withdraws the inbox at the mark, not when the run exits.
         const { run } = await tx.doc(LiveDoc, root.id);
         if (run && (await tx.task(run.taskId))?.abortRequested) return { aborting: run.taskId };
-        const submission = await root.admit(tx, { type: "input", requestId, content });
+        // The same write as root.reset(), with a request ID and a reply in this commit.
+        const submission = await root.admit(tx, message.type === "new"
+          ? { type: "write", requestId, entry: { kind: ResetEntry.kind, head: "self" } }
+          : { ...message, requestId });
         await tx.createTask(reply, { submission }, background);
         return { submission };
       }, ctx);
@@ -150,7 +153,7 @@ export async function openHiggs({ home, models, agent, telegram, onReport }: Opt
     for (const task of legacy.sort((a, b) => a.id - b.id)) {
       if (task.abortRequested) continue;
       const { requestId, content } = task.input as Incoming;
-      await admit(requestId, content);
+      await admit(requestId, { type: "input", content });
     }
     const incoming = defineTask<Incoming, { phase: "admit" } | { phase: "finish"; submission: SubmissionId }, null>({
       name: "higgs.incoming", version: 1, initial: () => ({ phase: "admit" }),
@@ -171,8 +174,26 @@ export async function openHiggs({ home, models, agent, telegram, onReport }: Opt
 
   return {
     closed: harness.closed,
-    async receive(messageId: number | string, text: string, signal?: AbortSignal) {
+    async receive(messageId: number | string, message: OwnerMessage, signal?: AbortSignal) {
       const context = signal ? withAbortSignal(signal, ctx) : ctx;
+      const requestId = "telegram:" + messageId;
+      if (message.type === "new") {
+        // Check before interrupting: a replay must not stop a newer conversation.
+        const fresh = await root.commit(async tx => {
+          if (await tx.submissionByRequest(root.id, requestId)) return false;
+          const { run } = await tx.doc(LiveDoc, root.id);
+          const { items } = await tx.doc(InboxDoc, root.id);
+          const outbox = await tx.doc(Outbox);
+          outbox.interrupted ??= {};
+          for (const id of run?.inputs ?? []) outbox.interrupted[id] = true;
+          for (const item of items) if (item.mode !== "write") outbox.interrupted[item.id] = true;
+          return true;
+        }, context);
+        if (!fresh) return;
+        // Withdraw queued inputs before the reset, even when they fill the backlog.
+        // Background replies and timers survive. Polling won't acknowledge until admit commits.
+        await root.abort(ctx);
+      }
       while (true) {
         const on = await backlog(harness, context);
         if (!on.length) break;
@@ -183,7 +204,7 @@ export async function openHiggs({ home, models, agent, telegram, onReport }: Opt
           waiter.cancel();
         }
       }
-      const submission = await admit("telegram:" + messageId, text, context);
+      const submission = await admit(requestId, message, context);
       if (submission !== undefined) log("info", "Message received", { id: messageId, submission });
     },
     async close() {
