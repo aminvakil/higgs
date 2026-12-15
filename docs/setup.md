@@ -33,6 +33,15 @@ profile and closes after five minutes of inactivity. Screenshots stay in the
 workspace. Bundled skills live in `/opt/higgs/skills`; a personal skill in
 `./.sandbox/skills` with the same name takes precedence.
 
+## Codemode
+
+In chats and scheduled runs, Higgs can use JavaScript to combine tool calls and
+filter their results. Each script runs in a QuickJS worker with a 256 MiB heap
+limit and a five-minute deadline, including time spent waiting for tools.
+File and shell calls use the same local or SSH environment as direct calls.
+Scripts can also use `web-search` when available. The model must call
+`schedule` and `send_file` directly, outside scripts.
+
 ## Telegram activity
 
 While Higgs works on your chat message, one Telegram draft updates in place.
@@ -43,9 +52,10 @@ send only their final replies.
 
 ## Telegram commands
 
-Send `/new` on its own to stop the current request, cancel queued requests, and
-start with an empty chat context. Earlier messages stay in SQLite. Scheduled jobs,
-completed replies awaiting delivery, workspace files, and preferences are preserved.
+Send `/new` on its own to stop the current request, cancel queued requests,
+and start with an empty chat context and codemode store. Earlier messages stay
+in SQLite. Scheduled jobs, completed replies awaiting delivery, workspace files,
+and preferences are preserved.
 
 ## Logging
 

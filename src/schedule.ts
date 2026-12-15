@@ -174,6 +174,7 @@ export function scheduler(harness: Harness, reply: ReturnType<typeof delivery>) 
 
   const schedule = defineTool({
     name: "schedule",
+    callers: ["model"],
     description: "Manage scheduled prompts. set creates or replaces an id. Supply a self-contained prompt: each run starts a fresh conversation and sends its answer to Telegram. Use a future ISO timestamp with UTC offset or five-field cron in local time. List before editing.",
     parameters: obj({
       action: oneOf(["list", "set", "pause", "resume", "cancel"]),

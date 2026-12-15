@@ -1,9 +1,11 @@
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as ctx, withAbortSignal, withCancel, type Context } from "@earendil-works/chord/context";
+import { CODEMODE_OPTIONS_PREFIX, CodemodeSandbox, parseCodemodeSource } from "@earendil-works/pi-codemode";
 import {
   configure, createRegistry, defineDoc, defineExtension, Harness, InboxDoc, LiveDoc,
   ResetEntry, ROOT_CONVERSATION_ID, wrapTool, type AgentChange, type HarnessOptions,
 } from "@earendil-works/pi-durable";
+import { CodemodeStoreDoc, createCodemodeExtension, createCodemodeTool } from "@earendil-works/pi-durable/codemode";
 import { getOrThrow } from "@earendil-works/pi-durable/env";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools, createBashTool } from "@earendil-works/pi-durable/tools";
@@ -15,8 +17,8 @@ import { personal } from "./skills.ts";
 import { fileTool, outgoing, type OwnerMessage, type telegram } from "./telegram.ts";
 import { webSearch } from "./web-search.ts";
 
-const shellTimeout = 300;
-const timeoutDescription = `Default and maximum timeout: ${shellTimeout} seconds.`;
+const timeoutSeconds = 300;
+const timeoutDescription = `Default and maximum timeout: ${timeoutSeconds} seconds.`;
 const Identity = defineDoc<{ botId: number; ownerId: number }>({
   kind: "higgs.identity", scope: "session", version: 1,
   initial: () => ({ botId: 0, ownerId: 0 }), checkpointWhen: () => true,
@@ -37,8 +39,25 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
     getOrThrow(await env.createDir(join(tools.root, name), { recursive: true }, ctx));
   }
   env.cwd = getOrThrow(await env.canonicalPath(env.cwd, ctx));
+  const sandbox = new CodemodeSandbox({ memoryLimitBytes: 256 * 1024 * 1024 });
+  const codemode = { sandbox, models: false };
+  const scriptTimeout = wrapTool(createCodemodeTool(codemode), tool => ({
+    ...tool,
+    description: tool.description + "\n" + timeoutDescription,
+    execute({ code }, api, context) {
+      // Durable records the deadline for replay from the script, not the sandbox constructor.
+      const parsed = parseCodemodeSource(code);
+      const maxMs = timeoutSeconds * 1000;
+      const options = {
+        timeout_ms: Math.min(parsed.options.timeoutMs ?? maxMs, maxMs),
+        max_output_tokens: parsed.options.maxOutputTokens,
+      };
+      return tool.execute({ code: `${CODEMODE_OPTIONS_PREFIX} ${JSON.stringify(options)}\n${parsed.code}` }, api, context);
+    },
+  }));
   const registry = createRegistry();
   registry.install(CodingTools);
+  registry.install({ ...createCodemodeExtension(codemode), wraps: [scriptTimeout] });
   registry.install(logging);
   const search = webSearch(agent.model);
   if (search) registry.install(search);
@@ -54,7 +73,7 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
           properties: { ...properties, timeout: { ...properties.timeout, description: timeoutDescription } },
         },
         execute: (args, api, context) => bash.execute({
-          ...args, timeout: Math.min(args.timeout ?? shellTimeout, shellTimeout),
+          ...args, timeout: Math.min(args.timeout ?? timeoutSeconds, timeoutSeconds),
         }, api, context),
       };
     })],
@@ -126,6 +145,7 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
         // Conversation abort withdraws the inbox at the mark, not when the run exits.
         const { run } = await tx.doc(LiveDoc, root.id);
         if (run && (await tx.task(run.taskId))?.abortRequested) return { aborting: run.taskId };
+        if (message.type === "new") (await tx.doc(CodemodeStoreDoc, root.id)).values = {};
         // The same write as root.reset(), with a request ID and a reply in this commit.
         const submission = await root.admit(tx, message.type === "new"
           ? { type: "write", requestId, entry: { kind: ResetEntry.kind, head: "self" } }
@@ -176,6 +196,6 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
       const submission = await admit(requestId, message, context);
       if (submission !== undefined) log("info", "Message received", { id: messageId, submission });
     },
-    close: () => harness.close(ctx),
+    close: () => harness.close(ctx).finally(() => sandbox.close()),
   };
 }

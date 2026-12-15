@@ -218,6 +218,7 @@ export function outgoing(harness: Harness, client: ReturnType<typeof telegram>) 
 export function fileTool(env: ExecutionEnv, send: ReturnType<typeof outgoing>["sendFile"]) {
   return defineTool({
     name: "send_file",
+    callers: ["model"],
     description: "Send a requested file from the workspace to the owner as a Telegram document.",
     parameters: obj({ path: str() }),
     async execute({ path }, _, context) {
