@@ -3,7 +3,7 @@ import { resolve, sep } from "node:path";
 import { Bot, BotError, GrammyError, HttpError, InputFile } from "grammy";
 import type { Message } from "grammy/types";
 import { awaitWithContext, BACKGROUND_CONTEXT as ctx, withAbortSignal } from "@earendil-works/chord/context";
-import { defineDoc, defineTool, type Harness } from "@earendil-works/pi-durable";
+import { defineDoc, defineTool, LiveDoc, ROOT_CONVERSATION_ID, type Harness } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
 import { log } from "./logging.ts";
 
@@ -66,6 +66,11 @@ export function telegram(token: string, owner: number) {
       }
       if (offset) {
         await bot.api.getUpdates({ offset, limit: 1 }, AbortSignal.timeout(5_000) as ApiSignal).catch(rethrowTelegram);
+      }
+    },
+    async typing(signal: AbortSignal) {
+      if (await bot.api.sendChatAction(owner, "typing", {}, signal as ApiSignal) !== true) {
+        throw new Error("Invalid Telegram sendChatAction result");
       }
     },
     async send(text: string, signal: AbortSignal) {
@@ -150,7 +155,40 @@ export function outgoing(harness: Harness, client: ReturnType<typeof telegram>) 
     }
   }
 
+  // Telegram clears typing after five seconds or when a message arrives.
+  function startTyping() {
+    const controller = new AbortController();
+    function refresh() {
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(3_000)]);
+      void send(client.typing, signal).catch(error => {
+        if (!controller.signal.aborted) log("warn", "Telegram typing failed", {
+          error: error instanceof TelegramFailure ? error.message : error instanceof Error ? error.name : undefined,
+        });
+      });
+    }
+    refresh();
+    const timer = setInterval(refresh, 4_000);
+    return () => {
+      clearInterval(timer);
+      controller.abort();
+    };
+  }
+
   return {
+    async watchTyping() {
+      const live = await harness.watchDoc(LiveDoc, ROOT_CONVERSATION_ID, ctx);
+      if (!live) throw new Error("Missing root conversation live state");
+      let stop = live.value.run ? startTyping() : undefined;
+      live.start(async change => {
+        if (change.kind !== "value") return;
+        if (change.value.run) stop ??= startTyping();
+        else {
+          stop?.();
+          stop = undefined;
+        }
+      });
+      void live.closed.then(() => stop?.());
+    },
     send: (text: string, signal: AbortSignal) => send(s => client.send(text, s), signal),
     sendFile: (path: string, signal?: AbortSignal) => send(s => client.sendFile(path, s), signal),
   };

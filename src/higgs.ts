@@ -166,6 +166,7 @@ export async function openHiggs({ home, models, agent, telegram, onReport }: Opt
     });
     registry.install(defineExtension({ name: "higgs.legacy", tasks: [incoming] }));
   }
+  await sender.watchTyping();
   harness.resume();
 
   return {
