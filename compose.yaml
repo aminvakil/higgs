@@ -1,0 +1,14 @@
+services:
+  higgs:
+    build: .
+    image: higgs:local
+    restart: unless-stopped
+    init: true
+    environment:
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?Set TELEGRAM_BOT_TOKEN in .env}
+      TELEGRAM_USER_ID: ${TELEGRAM_USER_ID:?Set TELEGRAM_USER_ID in .env}
+      HIGGS_MODEL: ${HIGGS_MODEL:-gpt-6.3-astra}
+      HIGGS_THINKING_LEVEL: ${HIGGS_THINKING_LEVEL:-high}
+    volumes:
+      - ./.pi:/home/node/.pi
+      - /etc/localtime:/etc/localtime:ro

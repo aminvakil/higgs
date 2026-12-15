@@ -1,0 +1,116 @@
+import { contentText } from "@earendil-works/pi-ai";
+import {
+  AssistantEntry, defineDoc, defineTask, LiveDoc,
+  type Harness, type SubmissionId, type TaskId,
+} from "@earendil-works/pi-durable";
+import { TelegramFailure, type outgoing } from "./telegram.ts";
+
+const Outbox = defineDoc<{ tail?: TaskId }>({
+  kind: "higgs.outbox", scope: "session", version: 1,
+  initial: () => ({}), checkpointWhen: () => true,
+});
+type Reply = { submission: SubmissionId };
+type State =
+  | { phase: "settle" }
+  | { phase: "wait"; after: TaskId }
+  | { phase: "send"; offset: number; retries: number };
+const firstChunk = { phase: "send", offset: 0, retries: 0 } as const;
+export const completed = { status: "terminal", outcome: { status: "completed", result: null } } as const;
+export const background = { ownership: { kind: "conversation" }, background: true } as const;
+
+export function delivery(harness: Harness, send: ReturnType<typeof outgoing>["send"]) {
+  const reply = defineTask<Reply, State, null>({
+    name: "higgs.reply",
+    version: 2,
+    initial: () => ({ phase: "settle" }),
+    migrate(input, checkpoint) {
+      // Detached v1 tasks had no outbox position. Keep all other waits and chunk offsets.
+      const { submission, detached } = input as Reply & { detached?: boolean };
+      return { input: { submission }, checkpoint: detached ? { phase: "settle" } : checkpoint as State };
+    },
+    phases: {
+      // Admission precedes task creation, so this task can't be the notification target.
+      // Wait on the generation observed with the submission, including across tool rounds.
+      settle: (task, runtime, context) => runtime.commit(async tx => {
+        const input = await tx.submission(task.input.submission);
+        if (input?.type !== "input") throw new Error("Missing reply input");
+        if (input.status === "queued" || input.status === "placed") {
+          const { run } = await tx.doc(LiveDoc, input.conversationId);
+          if (!run) throw new Error(`No active run for pending input ${input.id}`);
+          return { status: "waiting", on: [run.taskId], policy: "allSettled", checkpoint: task.state.checkpoint };
+        }
+        // Only settled replies take a place in Telegram's send order.
+        const outbox = await tx.doc(Outbox);
+        const after = outbox.tail;
+        outbox.tail = task.id;
+        return after === undefined ? { status: "running", checkpoint: firstChunk }
+          : { status: "waiting", on: [after], policy: "allSettled", checkpoint: firstChunk };
+      }, context),
+      // Existing sessions may already have assigned an outbox predecessor at creation.
+      wait: (task, runtime, context) => runtime.commit(() => ({
+        status: "waiting", on: [task.state.checkpoint.after], policy: "allSettled",
+        checkpoint: firstChunk,
+      }), context),
+      async send(task, runtime, context) {
+        const result = await harness.commit(tx => tx.submission(task.input.submission), context);
+        if (result?.type !== "input") throw new Error("Missing reply input");
+        if (result.status === "queued" || result.status === "placed") {
+          // Older versions queued some replies before settlement. Release their old
+          // position and let a normal reply wait without blocking ready messages.
+          return runtime.commit(async tx => {
+            await tx.createTask(reply, { submission: result.id }, background);
+            return completed;
+          }, context);
+        }
+        let text: string;
+        if (result.status === "unanswered") {
+          text = "I couldn't complete that request. Reason: " + result.reason;
+        } else {
+          const entry = await harness.commit(tx => tx.entry(AssistantEntry, result.answer), context);
+          const messages = entry?.model;
+          const answer = messages?.[0];
+          // A settled input points to one final assistant message. contentText alone
+          // would silently skip unknown blocks or coerce malformed text.
+          if (!Array.isArray(messages) || messages.length !== 1 || answer?.role !== "assistant" ||
+              !["stop", "length", "toolUse"].includes(answer.stopReason) ||
+              !Array.isArray(answer.content) || !answer.content.every(block =>
+                block?.type === "thinking" || block?.type === "toolCall" ||
+                (block?.type === "text" && typeof block.text === "string"))) {
+            throw new Error(`Missing or invalid assistant entry ${result.answer}`);
+          }
+          if (answer.stopReason === "length") {
+            text = "The model hit its output limit. The request may be incomplete; check any actions before retrying.";
+          } else {
+            const content = contentText(answer.content);
+            text = content.trim() ? content : "The model returned no final text.";
+          }
+        }
+
+        // Telegram limits plain text to 4096 characters. Don't split a surrogate pair.
+        const state = task.state.checkpoint;
+        const chunk = Array.from(text.slice(state.offset, state.offset + 8192)).slice(0, 4096).join("");
+        try {
+          // Telegram rejects blank messages. Still checkpoint the skipped span.
+          if (chunk.trim()) {
+            const until = await send(chunk, runtime.signal);
+            if (until !== undefined) return runtime.sleepUntil(until, state, context);
+          }
+        } catch (error) {
+          // Only a known transient Telegram failure can safely park this checkpoint.
+          if (runtime.signal.aborted || !(error instanceof TelegramFailure) || !error.transient || state.retries >= 5) {
+            throw error;
+          }
+          const delay = error.retryAfter ?? 2 ** state.retries;
+          return runtime.sleepUntil(runtime.now() + delay * 1000, { ...state, retries: state.retries + 1 }, context);
+        }
+        const offset = state.offset + chunk.length;
+        await runtime.commit(() => offset >= text.length ? completed : {
+          status: "running", checkpoint: { phase: "send", offset, retries: 0 },
+        }, context);
+      },
+    },
+    abort: (_, runtime, ctx) =>
+      runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
+  });
+  return reply;
+}

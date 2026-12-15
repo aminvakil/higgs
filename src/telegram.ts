@@ -1,0 +1,172 @@
+import { realpath, stat } from "node:fs/promises";
+import { resolve, sep } from "node:path";
+import { Bot, BotError, GrammyError, HttpError, InputFile } from "grammy";
+import type { Message } from "grammy/types";
+import { awaitWithContext, BACKGROUND_CONTEXT as ctx, withAbortSignal } from "@earendil-works/chord/context";
+import { defineDoc, defineTool, type Harness } from "@earendil-works/pi-durable";
+import { obj, str } from "@earendil-works/pi-schema";
+
+export function telegram(token: string, owner: number) {
+  if (!token || !Number.isSafeInteger(owner) || owner <= 0) {
+    throw new Error("Set TELEGRAM_BOT_TOKEN and a positive numeric TELEGRAM_USER_ID");
+  }
+  const bot = new Bot(token);
+  // grammY declares the older abort-controller type, but accepts native signals.
+  type ApiSignal = Parameters<typeof bot.api.sendMessage>[3];
+  function confirm(message: Message, method: string) {
+    if (message?.chat?.id !== owner || !Number.isSafeInteger(message.message_id)) {
+      throw new Error(`Invalid Telegram ${method} result`);
+    }
+  }
+  return {
+    bot, owner,
+    listen(receive: (id: number | string, text: string) => Promise<void>) {
+      bot.on("message:text", async ctx => {
+        const { chat, from, message_id, text } = ctx.message;
+        if (chat.type !== "private" || chat.id !== owner || from.id !== owner || from.is_bot) return;
+        if (!Number.isSafeInteger(message_id) || message_id < 0) throw new Error("Invalid Telegram message ID");
+        // Ephemeral messages all have message_id 0. Redeliveries keep their update ID.
+        await receive(message_id === 0 ? "update:" + ctx.update.update_id : message_id, text);
+      });
+    },
+    async poll(signal: AbortSignal) {
+      // bot.start retries malformed responses indefinitely, even during deleteWebhook.
+      const deadline = (ms: number) => AbortSignal.any([signal, AbortSignal.timeout(ms)]) as ApiSignal;
+      let offset = 0;
+      try {
+        if (await bot.api.deleteWebhook({}, deadline(15_000)) !== true) {
+          throw new Error("Invalid Telegram deleteWebhook result");
+        }
+        console.log("Higgs is listening");
+        while (!signal.aborted) {
+          const updates = await bot.api.getUpdates({
+            offset, timeout: 30, allowed_updates: ["message"],
+          }, deadline(45_000));
+          if (!Array.isArray(updates)) throw new Error("Invalid Telegram getUpdates result");
+          // An empty response confirms the previous batch. After a week idle IDs can restart lower.
+          if (!updates.length) offset = 0;
+          for (const update of updates) {
+            if (signal.aborted) break;
+            if (!Number.isSafeInteger(update?.update_id) || update.update_id < offset) {
+              throw new Error("Invalid Telegram update ID");
+            }
+            // The next poll confirms only updates whose admission commit returned.
+            await bot.handleUpdate(update);
+            offset = update.update_id + 1;
+          }
+        }
+      } catch (error) {
+        // Strip middleware context. Only an intentional shutdown may interrupt a
+        // poll (grammY wraps fetch aborts) or a wait for admission capacity.
+        const cause = error instanceof BotError ? error.error : error;
+        const aborted = cause instanceof HttpError && cause.error instanceof Error && cause.error.name === "AbortError";
+        if (!signal.aborted || (cause !== signal.reason && !aborted)) rethrowTelegram(cause);
+      }
+      if (offset) {
+        await bot.api.getUpdates({ offset, limit: 1 }, AbortSignal.timeout(5_000) as ApiSignal).catch(rethrowTelegram);
+      }
+    },
+    async send(text: string, signal: AbortSignal) {
+      confirm(await bot.api.sendMessage(owner, text, {}, signal as ApiSignal), "sendMessage");
+    },
+    async sendFile(path: string, signal: AbortSignal) {
+      confirm(await bot.api.sendDocument(owner, new InputFile(path), {}, signal as ApiSignal), "sendDocument");
+    },
+  };
+}
+
+const transientCodes = new Set([
+  "EAI_AGAIN", "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EPIPE", "ENETUNREACH", "EHOSTUNREACH",
+]);
+
+// Never expose grammY's payload or the underlying fetch URL to a tool, log or transcript.
+export class TelegramFailure extends Error {
+  readonly transient: boolean;
+  readonly retryAfter?: number;
+
+  constructor(error: GrammyError | HttpError | "deadline") {
+    if (error === "deadline") {
+      super("Telegram request deadline exceeded");
+      this.transient = true;
+    } else if (error instanceof GrammyError) {
+      const code = error.error_code;
+      const after = error.parameters.retry_after;
+      super(`Telegram ${error.method} failed (${code})` + (after == null ? "" : `; retry_after=${after}s`));
+      this.transient = code === 429 || (code >= 500 && code < 600);
+      this.retryAfter = after;
+    } else {
+      const cause = error.error;
+      const code = cause instanceof Error && "code" in cause && typeof cause.code === "string"
+        ? cause.code : undefined;
+      super(`Telegram transport failed (${code ?? (cause instanceof Error ? cause.name : "unknown")})`);
+      this.transient = code !== undefined && transientCodes.has(code);
+    }
+  }
+}
+
+export function rethrowTelegram(error: unknown): never {
+  if (error instanceof GrammyError || error instanceof HttpError) throw new TelegramFailure(error);
+  throw error;
+}
+
+const Cooldown = defineDoc<{ until: number }>({
+  kind: "higgs.telegram-cooldown", scope: "session", version: 1,
+  initial: () => ({ until: 0 }), checkpointWhen: () => true,
+});
+
+// All API sends target one owner. Serialize attempts and persist flood waits even
+// when the rate-limited operation was a file upload or the last allowed retry.
+export function outgoing(harness: Harness, client: ReturnType<typeof telegram>) {
+  let idle = Promise.resolve();
+  async function send(request: (signal: AbortSignal) => Promise<void>, signal?: AbortSignal) {
+    const previous = idle;
+    const turn = Promise.withResolvers<void>();
+    // Cancelling a queued upload must not let the next send skip the active one.
+    idle = previous.then(() => turn.promise);
+    let deadline: AbortSignal | undefined;
+    try {
+      await awaitWithContext(previous, signal ? withAbortSignal(signal, ctx) : ctx);
+      signal?.throwIfAborted();
+      const until = (await harness.snapshot(Cooldown, ctx))?.until;
+      // Return the deadline so the calling task or tool parks durably, without holding the sender.
+      if (until && until > Date.now()) return until;
+      // Start before grammY's untyped 500-second timeout.
+      deadline = AbortSignal.timeout(60_000);
+      await request(signal ? AbortSignal.any([signal, deadline]) : deadline);
+    } catch (error) {
+      // grammY wraps fetch aborts in HttpError. Shutdown is not a request timeout.
+      if (deadline?.aborted && !signal?.aborted && (error instanceof HttpError || error === deadline.reason)) {
+        throw new TelegramFailure("deadline");
+      }
+      if (error instanceof GrammyError && error.error_code === 429) {
+        const until = Date.now() + (error.parameters.retry_after ?? 1) * 1000;
+        await harness.commit(async tx => { (await tx.doc(Cooldown)).until = until; }, ctx);
+      }
+      rethrowTelegram(error);
+    } finally {
+      turn.resolve();
+    }
+  }
+
+  return {
+    send: (text: string, signal: AbortSignal) => send(s => client.send(text, s), signal),
+    sendFile: (path: string, signal?: AbortSignal) => send(s => client.sendFile(path, s), signal),
+  };
+}
+
+export function fileTool(workspace: string, send: ReturnType<typeof outgoing>["sendFile"]) {
+  return defineTool({
+    name: "send_file",
+    description: "Send a requested file from the workspace to the owner as a Telegram document.",
+    parameters: obj({ path: str() }),
+    async execute({ path }, _, context) {
+      const file = await realpath(resolve(workspace, path));
+      if (!file.startsWith(workspace + sep) || !(await stat(file)).isFile()) {
+        throw new Error("Choose a regular file inside the workspace");
+      }
+      const until = await send(file, context.abortSignal);
+      if (until !== undefined) return { kind: "sleep", until };
+      return { output: [{ type: "text", text: "Sent." }] };
+    },
+  });
+}

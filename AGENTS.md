@@ -1,0 +1,11 @@
+# Higgs
+
+Higgs is a single-owner Telegram assistant with persistent scheduling.
+
+- Keep Higgs a thin wrapper around `@earendil-works/pi-durable`. Use its native tasks, timers, and SQLite storage.
+- Telegram polling is sequential. The operator ensures one writer per `HIGGS_HOME`. Don’t add locks or queues for hypothetical concurrency.
+- Persist owner messages before acknowledging them. Preserve deduplication and recovery of schedules and pending replies across restarts.
+- Fail fast. Match errors by code, not message. Never silently fall back or report false success.
+- Use a rolling Docker base image tag, not a digest. Use the host’s `/etc/localtime`; don’t set `TZ` or install `tzdata`.
+- Never write tests. Run `npm run check` and verify changed behavior manually.
+- Do not change `README.md`. Put documentation in `docs/`.
