@@ -3,6 +3,22 @@
 Copy `.env.example` to `.env` and set `TELEGRAM_BOT_TOKEN` and your numeric
 `TELEGRAM_USER_ID`. Choose one setup below and run it from the repository root.
 
+## How Higgs should behave
+
+Put standing instructions in `$HIGGS_HOME/AGENTS.md`. With Compose or the
+local defaults, that's `./.pi/AGENTS.md`, not the repository's `AGENTS.md`.
+For example:
+
+```markdown
+- Lead with the answer. Keep replies short unless I ask for details.
+- If a request is ambiguous, ask one clarifying question before acting.
+- Tell me what you verified and what you're unsure about.
+```
+
+Higgs reads this optional file before each model request. The `<preferences>`
+section of pi-durable's system prompt includes these instructions for both
+Telegram chats and scheduled runs. Edits take effect without a restart.
+
 ## Logging
 
 Set `LOG_LEVEL` in `.env`. Each level includes the ones above it:
