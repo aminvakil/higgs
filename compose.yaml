@@ -3,7 +3,7 @@ services:
   higgs:
     build: .
     image: higgs:local
-    restart: unless-stopped
+    restart: always
     init: true
     environment:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?Set TELEGRAM_BOT_TOKEN in .env}
