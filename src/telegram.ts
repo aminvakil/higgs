@@ -2,10 +2,11 @@ import { basename, sep } from "node:path";
 import { Bot, BotError, GrammyError, HttpError, InputFile } from "grammy";
 import type { Message } from "grammy/types";
 import { awaitWithContext, BACKGROUND_CONTEXT as ctx, withAbortSignal } from "@earendil-works/chord/context";
-import { defineDoc, defineTool, LiveDoc, ROOT_CONVERSATION_ID, type Harness } from "@earendil-works/pi-durable";
+import { defineDoc, defineTool, type ConversationWatch, type Harness } from "@earendil-works/pi-durable";
 import { getOrThrow, type ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { obj, str } from "@earendil-works/pi-schema";
 import { log } from "./logging.ts";
+import { liveState, progress } from "./progress.ts";
 
 export type OwnerMessage = { type: "input"; content: string } | { type: "new" };
 
@@ -16,10 +17,13 @@ export function telegram(token: string, owner: number) {
   const bot = new Bot(token);
   // grammY declares the older abort-controller type, but accepts native signals.
   type ApiSignal = Parameters<typeof bot.api.sendRichMessage>[3];
+  let lastDraft: { key: string; refreshAt: number } | undefined;
   function confirm(message: Message, method: string) {
     if (message?.chat?.id !== owner || !Number.isSafeInteger(message.message_id)) {
       throw new Error(`Invalid Telegram ${method} result`);
     }
+    // Any message (including a file or a previous request's reply) clears a live draft.
+    lastDraft = undefined;
     log("debug", "Telegram send confirmed", { method, id: message.message_id });
   }
   return {
@@ -71,10 +75,15 @@ export function telegram(token: string, owner: number) {
         await bot.api.getUpdates({ offset, limit: 1 }, AbortSignal.timeout(5_000) as ApiSignal).catch(rethrowTelegram);
       }
     },
-    async typing(signal: AbortSignal) {
-      if (await bot.api.sendChatAction(owner, "typing", {}, signal as ApiSignal) !== true) {
-        throw new Error("Invalid Telegram sendChatAction result");
+    async draft(id: number, blocks: ReturnType<typeof progress>, signal: AbortSignal) {
+      const key = JSON.stringify([id, blocks]);
+      if (lastDraft?.key === key && Date.now() < lastDraft.refreshAt) return;
+      const message = { blocks, skip_entity_detection: true };
+      if (await bot.api.sendRichMessageDraft(owner, id, message, {}, signal as ApiSignal) !== true) {
+        throw new Error("Invalid Telegram sendRichMessageDraft result");
       }
+      // Telegram expires an idle draft after 30 seconds.
+      lastDraft = { key, refreshAt: Date.now() + 20_000 };
     },
     async send(text: string, signal: AbortSignal) {
       confirm(await bot.api.sendRichMessage(owner, { markdown: text }, {}, signal as ApiSignal), "sendRichMessage");
@@ -158,39 +167,48 @@ export function outgoing(harness: Harness, client: ReturnType<typeof telegram>) 
     }
   }
 
-  // Telegram clears typing after five seconds or when a message arrives.
-  function startTyping() {
+  // Sample the latest view, not every token. Give fast replies a chance to send without a draft.
+  function startDraft(watch: ConversationWatch, id: number) {
     const controller = new AbortController();
-    function refresh() {
+    let timer = setTimeout(refresh, 300);
+    async function refresh() {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(3_000)]);
-      void send(client.typing, signal).catch(error => {
-        if (!controller.signal.aborted) log("warn", "Telegram typing failed", {
+      let delay = 1_000;
+      try {
+        const until = await send(s => client.draft(id, progress(watch.value), s), signal);
+        if (until !== undefined) delay = Math.max(delay, until - Date.now());
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        log("warn", "Telegram draft failed", {
           error: error instanceof TelegramFailure ? error.message : error instanceof Error ? error.name : undefined,
         });
-      });
+        if (!signal.aborted && !(error instanceof TelegramFailure && error.transient)) return;
+        delay = 4_000;
+      }
+      if (!controller.signal.aborted) timer = setTimeout(refresh, delay);
     }
-    refresh();
-    const timer = setInterval(refresh, 4_000);
-    return () => {
-      clearInterval(timer);
-      controller.abort();
+    return {
+      id,
+      stop() {
+        clearTimeout(timer);
+        controller.abort();
+      },
     };
   }
 
   return {
-    async watchTyping() {
-      const live = await harness.watchDoc(LiveDoc, ROOT_CONVERSATION_ID, ctx);
-      if (!live) throw new Error("Missing root conversation live state");
-      let stop = live.value.run ? startTyping() : undefined;
-      live.start(async change => {
-        if (change.kind !== "value") return;
-        if (change.value.run) stop ??= startTyping();
-        else {
-          stop?.();
-          stop = undefined;
-        }
-      });
-      void live.closed.then(() => stop?.());
+    watchProgress(watch: ConversationWatch) {
+      let draft: ReturnType<typeof startDraft> | undefined;
+      function update() {
+        // Generations change on each tool round; the first input stays the same.
+        const id = liveState(watch.value).run?.inputs[0];
+        if (id === draft?.id) return;
+        draft?.stop();
+        draft = id === undefined ? undefined : startDraft(watch, id);
+      }
+      update();
+      watch.start(async () => update());
+      void watch.closed.then(() => draft?.stop());
     },
     send: (text: string, signal: AbortSignal) => send(s => client.send(text, s), signal),
     sendFile: (file: InputFile, signal?: AbortSignal) => send(s => client.sendFile(file, s), signal),

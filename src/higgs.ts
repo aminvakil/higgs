@@ -138,7 +138,7 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
     }
   }
 
-  await sender.watchTyping();
+  sender.watchProgress(await root.watch(ctx, { min: 12 }));
   harness.resume();
 
   return {

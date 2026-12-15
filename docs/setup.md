@@ -33,6 +33,14 @@ profile and closes after five minutes of inactivity. Screenshots stay in the
 workspace. Bundled skills live in `/opt/higgs/skills`; a personal skill in
 `./.sandbox/skills` with the same name takes precedence.
 
+## Telegram activity
+
+While Higgs works on your chat message, one Telegram draft updates in place.
+It shows the model's streamed text, tool names and arguments, recent output,
+and failures. Long inputs and outputs are shortened. The final reply replaces
+the draft; the activity isn't saved as extra chat messages. Scheduled runs
+send only their final replies.
+
 ## Telegram commands
 
 Send `/new` on its own to stop the current request, cancel queued requests, and
