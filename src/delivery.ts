@@ -13,7 +13,6 @@ export const Outbox = defineDoc<{ tail?: TaskId; interrupted?: Record<string, tr
 type Reply = { submission: SubmissionId };
 type State =
   | { phase: "settle" }
-  | { phase: "wait"; after: TaskId }
   | { phase: "send"; offset: number; retries: number };
 const firstChunk = { phase: "send", offset: 0, retries: 0 } as const;
 export const completed = { status: "terminal", outcome: { status: "completed", result: null } } as const;
@@ -27,15 +26,10 @@ async function replySource(tx: Tx, id: SubmissionId) {
 }
 
 export function delivery(harness: Harness, send: ReturnType<typeof outgoing>["send"]) {
-  const reply = defineTask<Reply, State, null>({
+  return defineTask<Reply, State, null>({
     name: "higgs.reply",
     version: 2,
     initial: () => ({ phase: "settle" }),
-    migrate(input, checkpoint) {
-      // Detached v1 tasks had no outbox position. Keep all other waits and chunk offsets.
-      const { submission, detached } = input as Reply & { detached?: boolean };
-      return { input: { submission }, checkpoint: detached ? { phase: "settle" } : checkpoint as State };
-    },
     phases: {
       // Admission precedes task creation, so this task can't be the notification target.
       // Wait on the generation observed with the submission, including across tool rounds.
@@ -61,20 +55,10 @@ export function delivery(harness: Harness, send: ReturnType<typeof outgoing>["se
         return after === undefined ? { status: "running", checkpoint: firstChunk }
           : { status: "waiting", on: [after], policy: "allSettled", checkpoint: firstChunk };
       }, context),
-      // Existing sessions may already have assigned an outbox predecessor at creation.
-      wait: (task, runtime, context) => runtime.commit(() => ({
-        status: "waiting", on: [task.state.checkpoint.after], policy: "allSettled",
-        checkpoint: firstChunk,
-      }), context),
       async send(task, runtime, context) {
         const result = await harness.commit(tx => replySource(tx, task.input.submission), context);
         if (result.status === "queued" || result.status === "placed") {
-          // Older versions queued some replies before settlement. Release their old
-          // position and let a normal reply wait without blocking ready messages.
-          return runtime.commit(async tx => {
-            await tx.createTask(reply, { submission: result.id }, background);
-            return completed;
-          }, context);
+          throw new Error(`Cannot send a reply for pending input ${result.id}`);
         }
         let text: string;
         if (result.status === "unanswered") {
@@ -133,5 +117,4 @@ export function delivery(harness: Harness, send: ReturnType<typeof outgoing>["se
     abort: (_, runtime, ctx) =>
       runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
   });
-  return reply;
 }
