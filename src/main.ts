@@ -1,7 +1,8 @@
 import { resolve } from "node:path";
 import { openHiggs } from "./higgs.ts";
+import { log } from "./logging.ts";
 import { loadModel } from "./models.ts";
-import { rethrowTelegram, telegram } from "./telegram.ts";
+import { rethrowTelegram, telegram, TelegramFailure } from "./telegram.ts";
 
 const home = resolve(process.env.HIGGS_HOME || ".pi");
 const client = telegram(process.env.TELEGRAM_BOT_TOKEN ?? "", Number(process.env.TELEGRAM_USER_ID));
@@ -15,7 +16,15 @@ if (!Number.isSafeInteger(bot.botInfo.id) || bot.botInfo.id <= 0) throw new Erro
 const higgs = await openHiggs({
   home, models, agent, telegram: client,
   onReport(report) {
-    console.error(report.kind, "task" in report ? report.task?.kind : "", report.error);
+    const task = "task" in report ? report.task : undefined;
+    const { error } = report;
+    log("error", report.kind, {
+      task: task?.kind, id: task?.id,
+      extension: "extension" in report ? report.extension : undefined,
+      reason: "reason" in report ? report.reason : undefined,
+      error: error instanceof TelegramFailure ? error.message : error instanceof Error ? error.name : undefined,
+      code: error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined,
+    });
   },
 });
 
@@ -28,5 +37,6 @@ try {
   if (end?.kind === "failed") throw new Error("Durable storage failed", { cause: end.error });
 } finally {
   shutdown.abort();
+  log("info", "Higgs is stopping");
   await higgs.close().finally(() => models.settleCredentialWrites());
 }

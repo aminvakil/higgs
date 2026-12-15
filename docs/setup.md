@@ -3,6 +3,20 @@
 Copy `.env.example` to `.env` and set `TELEGRAM_BOT_TOKEN` and your numeric
 `TELEGRAM_USER_ID`. Choose one setup below and run it from the repository root.
 
+## Logging
+
+Set `LOG_LEVEL` in `.env`. Each level includes the ones above it:
+
+- `error`: runtime failures and unanswered inputs
+- `warn`: failed tools, abnormal model responses and delivery retries
+- `info` (default): startup, shutdown, accepted messages and completed replies
+- `debug`: model requests, token counts, tool calls and outcomes, scheduled runs
+  and individual Telegram send confirmations
+
+Logs omit message content, tool arguments and tool output. Restart the local
+process or run `docker compose up -d` to apply changes. With Compose, follow
+the logs with `docker compose logs -f higgs`.
+
 ## Model and login
 
 Higgs defaults to `openai-codex/gpt-6.3-astra` with high thinking. To switch

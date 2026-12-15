@@ -3,6 +3,7 @@ import {
   AssistantEntry, defineDoc, defineTask, LiveDoc,
   type Harness, type SubmissionId, type TaskId,
 } from "@earendil-works/pi-durable";
+import { log } from "./logging.ts";
 import { TelegramFailure, type outgoing } from "./telegram.ts";
 
 const Outbox = defineDoc<{ tail?: TaskId }>({
@@ -38,6 +39,9 @@ export function delivery(harness: Harness, send: ReturnType<typeof outgoing>["se
           const { run } = await tx.doc(LiveDoc, input.conversationId);
           if (!run) throw new Error(`No active run for pending input ${input.id}`);
           return { status: "waiting", on: [run.taskId], policy: "allSettled", checkpoint: task.state.checkpoint };
+        }
+        if (input.status === "unanswered") {
+          log("error", "Input unanswered", { submission: input.id, reason: input.reason });
         }
         // Only settled replies take a place in Telegram's send order.
         const outbox = await tx.doc(Outbox);
@@ -101,12 +105,16 @@ export function delivery(harness: Harness, send: ReturnType<typeof outgoing>["se
             throw error;
           }
           const delay = error.retryAfter ?? 2 ** state.retries;
+          log("warn", "Retrying reply", {
+            submission: result.id, retry: state.retries + 1, delaySeconds: delay, error: error.message,
+          });
           return runtime.sleepUntil(runtime.now() + delay * 1000, { ...state, retries: state.retries + 1 }, context);
         }
         const offset = state.offset + chunk.length;
         await runtime.commit(() => offset >= text.length ? completed : {
           status: "running", checkpoint: { phase: "send", offset, retries: 0 },
         }, context);
+        if (offset >= text.length) log("info", "Reply sent", { submission: result.id });
       },
     },
     abort: (_, runtime, ctx) =>

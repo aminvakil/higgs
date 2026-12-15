@@ -6,6 +6,7 @@ import {
 import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { Cron } from "croner";
 import { background, completed, type delivery } from "./delivery.ts";
+import { log } from "./logging.ts";
 
 type Job = {
   id: string;
@@ -136,6 +137,7 @@ export function scheduler(harness: Harness, reply: ReturnType<typeof delivery>) 
         const { conversation, prompt } = task.state.checkpoint;
         const child = await runtime.conversation(conversation, ctx);
         if (!child) throw new Error("Missing scheduled conversation");
+        log("debug", "Scheduled run starting", { task: task.id, conversation });
         await runtime.commit(async tx => {
           if (!(await tx.doc(Jobs)).items.some(j => j.taskId === task.id)) return completed;
           const submission = await child.admit(tx, {
@@ -148,6 +150,7 @@ export function scheduler(harness: Harness, reply: ReturnType<typeof delivery>) 
         }, ctx);
       },
       async finish(task, runtime, ctx) {
+        log("debug", "Scheduled run settled", { task: task.id, submission: task.state.checkpoint.submission });
         await runtime.commit(async tx => {
           const { items } = await tx.doc(Jobs);
           const index = items.findIndex(j => j.taskId === task.id);

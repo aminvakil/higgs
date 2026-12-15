@@ -5,6 +5,7 @@ import type { Message } from "grammy/types";
 import { awaitWithContext, BACKGROUND_CONTEXT as ctx, withAbortSignal } from "@earendil-works/chord/context";
 import { defineDoc, defineTool, type Harness } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
+import { log } from "./logging.ts";
 
 export function telegram(token: string, owner: number) {
   if (!token || !Number.isSafeInteger(owner) || owner <= 0) {
@@ -17,6 +18,7 @@ export function telegram(token: string, owner: number) {
     if (message?.chat?.id !== owner || !Number.isSafeInteger(message.message_id)) {
       throw new Error(`Invalid Telegram ${method} result`);
     }
+    log("debug", "Telegram send confirmed", { method, id: message.message_id });
   }
   return {
     bot, owner,
@@ -37,7 +39,7 @@ export function telegram(token: string, owner: number) {
         if (await bot.api.deleteWebhook({}, deadline(15_000)) !== true) {
           throw new Error("Invalid Telegram deleteWebhook result");
         }
-        console.log("Higgs is listening");
+        log("info", "Higgs is listening");
         while (!signal.aborted) {
           const updates = await bot.api.getUpdates({
             offset, timeout: 30, allowed_updates: ["message"],

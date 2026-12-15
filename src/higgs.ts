@@ -9,6 +9,7 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools, createBashTool } from "@earendil-works/pi-durable/tools";
 import { background, completed, delivery } from "./delivery.ts";
+import { log, logging } from "./logging.ts";
 import { backlog, checkTimers, scheduler, timerKind } from "./schedule.ts";
 import { personal } from "./skills.ts";
 import { fileTool, outgoing, type telegram } from "./telegram.ts";
@@ -39,6 +40,7 @@ export async function openHiggs({ home, models, agent, telegram, onReport }: Opt
   });
   const registry = createRegistry();
   registry.install(CodingTools);
+  registry.install(logging);
   registry.install(defineExtension({
     name: "higgs.shell",
     wraps: [wrapTool(createBashTool(), bash => {
@@ -125,17 +127,18 @@ export async function openHiggs({ home, models, agent, telegram, onReport }: Opt
   async function admit(requestId: string, content: string, context = ctx) {
     while (true) {
       context.abortSignal?.throwIfAborted();
-      const aborting = await root.commit(async tx => {
+      const result = await root.commit(async tx => {
         // admit deduplicates the submission, but we must not create a second delivery either.
         if (await tx.submissionByRequest(root.id, requestId)) return;
         // Conversation abort withdraws the inbox at the mark, not when the run exits.
         const { run } = await tx.doc(LiveDoc, root.id);
-        if (run && (await tx.task(run.taskId))?.abortRequested) return run.taskId;
+        if (run && (await tx.task(run.taskId))?.abortRequested) return { aborting: run.taskId };
         const submission = await root.admit(tx, { type: "input", requestId, content });
         await tx.createTask(reply, { submission }, background);
+        return { submission };
       }, ctx);
-      if (!aborting) return;
-      await harness.waitForTask(aborting, context);
+      if (result?.aborting === undefined) return result?.submission;
+      await harness.waitForTask(result.aborting, context);
     }
   }
 
@@ -179,7 +182,8 @@ export async function openHiggs({ home, models, agent, telegram, onReport }: Opt
           waiter.cancel();
         }
       }
-      await admit("telegram:" + messageId, text, context);
+      const submission = await admit("telegram:" + messageId, text, context);
+      if (submission !== undefined) log("info", "Message received", { id: messageId, submission });
     },
     async close() {
       try {
