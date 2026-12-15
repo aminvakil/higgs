@@ -46,6 +46,11 @@ export function telegram(token: string, owner: number) {
         if (await bot.api.deleteWebhook({}, deadline(15_000)) !== true) {
           throw new Error("Invalid Telegram deleteWebhook result");
         }
+        const registered = await bot.api.setMyCommands(
+          [{ command: "new", description: "Start a new chat" }],
+          { scope: { type: "all_private_chats" } }, deadline(15_000),
+        );
+        if (registered !== true) throw new Error("Invalid Telegram setMyCommands result");
         log("info", "Higgs is listening");
         while (!signal.aborted) {
           const updates = await bot.api.getUpdates({
