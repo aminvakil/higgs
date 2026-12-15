@@ -13,6 +13,7 @@ import { log, logging } from "./logging.ts";
 import { backlog, checkTimers, scheduler, timerKind } from "./schedule.ts";
 import { personal } from "./skills.ts";
 import { fileTool, outgoing, type OwnerMessage, type telegram } from "./telegram.ts";
+import { webSearch } from "./web-search.ts";
 
 const shellTimeout = 300;
 const timeoutDescription = `Default and maximum timeout: ${shellTimeout} seconds.`;
@@ -39,6 +40,8 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
   const registry = createRegistry();
   registry.install(CodingTools);
   registry.install(logging);
+  const search = webSearch(agent.model);
+  if (search) registry.install(search);
   registry.install(defineExtension({
     name: "higgs.shell",
     wraps: [wrapTool(createBashTool(), bash => {

@@ -16,10 +16,16 @@ async function preferences(path: string) {
 }
 
 async function listSkills(env: ExecutionEnv, directory: string, context: Context) {
-  const skills: string[] = [];
-  for (const entry of getOrThrow(await env.listDir(directory, context))) {
-    if (entry.kind !== "directory") continue;
-    const path = join(directory, entry.name, "SKILL.md");
+  const directories = [directory];
+  if (env instanceof RemoteExecutionEnv) directories.push("/opt/higgs/skills");
+  const paths: string[] = [];
+  for (const dir of directories) {
+    for (const entry of getOrThrow(await env.listDir(dir, context))) {
+      if (entry.kind === "directory") paths.push(join(dir, entry.name, "SKILL.md"));
+    }
+  }
+  const skills = new Map<string, string>();
+  for (const path of paths) {
     const result = await env.readTextFile(path, context);
     if (!result.ok && result.error.code === "not_found") continue;
     const file = getOrThrow(result);
@@ -29,13 +35,14 @@ async function listSkills(env: ExecutionEnv, directory: string, context: Context
       if (typeof metadata?.name !== "string" || typeof metadata.description !== "string") {
         throw new Error("Missing skill metadata");
       }
-      skills.push(`${metadata.name}: ${metadata.description} (${path})`);
+      // Personal skills override bundled skills with the same name.
+      if (!skills.has(metadata.name)) skills.set(metadata.name, `${metadata.name}: ${metadata.description} (${path})`);
     } catch (error) {
       // YAML errors don't identify the source file on their own.
       throw new Error(`Invalid skill metadata in ${path}`, { cause: error });
     }
   }
-  return skills.sort().join("\n") || undefined;
+  return [...skills.values()].sort().join("\n") || undefined;
 }
 
 export function personal(home: string, toolHome: string, env: ExecutionEnv) {

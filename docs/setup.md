@@ -19,6 +19,20 @@ Higgs reads this optional file before each model request. The `<preferences>`
 section of pi-durable's system prompt includes these instructions for both
 Telegram chats and scheduled runs. Edits take effect without a restart.
 
+## Web access
+
+With OpenAI Codex, OpenAI Responses or Anthropic Messages, Higgs offers
+`web-search` in chats and scheduled runs. It uses the configured model and
+credentials for a separate request with just the query and optional purpose.
+The provider must support native web search. Its usage and fees apply.
+
+The Compose sandbox includes the `web-browser` skill for interactive pages and
+screenshots. The scripts use Node.js's built-in WebSocket client to control
+headless Chromium through the DevTools Protocol. Each session has a temporary
+profile and closes after five minutes of inactivity. Screenshots stay in the
+workspace. Bundled skills live in `/opt/higgs/skills`; a personal skill in
+`./.sandbox/skills` with the same name takes precedence.
+
 ## Telegram commands
 
 Send `/new` on its own to stop the current request, cancel queued requests, and
@@ -101,6 +115,6 @@ If SSH fails, Higgs never runs tools locally.
 - `./.sandbox` mounts at `/home/devel`. It keeps the workspace, skills and
   scripts across container recreation. Higgs accesses them through pi-env
   over SSH for both chat and scheduled runs.
-- The Arch image includes `ffmpeg` and `yt-dlp`. The `devel` user has
-  passwordless sudo to install other packages with `pacman`. Those additions
-  survive a restart but not container recreation.
+- The Arch image includes Chromium, Node.js, `ffmpeg` and `yt-dlp`.
+  The `devel` user has passwordless sudo to install other packages with `pacman`.
+  Those additions survive a restart but not container recreation.
