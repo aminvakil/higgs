@@ -3,10 +3,24 @@
 Copy `.env.example` to `.env` and set `TELEGRAM_BOT_TOKEN` and your numeric
 `TELEGRAM_USER_ID`. Choose one setup below and run it from the repository root.
 
-Higgs requires `$HIGGS_HOME/auth.json` before startup. **Run `pi-ai login` in
-the data directory**: the CLI writes `auth.json` in its working directory,
-not relative to `HIGGS_HOME`. Keep the file private and the directory writable
-so Higgs can save refreshed credentials.
+## Model and login
+
+Higgs defaults to `openai-codex/gpt-6.3-astra` with high thinking. To switch
+models, edit `$HIGGS_HOME/settings.json` (`./.pi/settings.json` with Compose).
+For **Sign in with ChatGPT**, use `login openai` instead of `login openai-codex`
+below and set:
+
+```json
+{
+  "defaultProvider": "openai",
+  "defaultModel": "gpt-6.3-astra",
+  "defaultThinkingLevel": "high"
+}
+```
+
+Run `pi-ai login` in the data directory: it writes `auth.json` there.
+Skip login for API keys. Pi also reads optional custom providers from
+`models.json`. Keep these files private and trusted.
 
 ## Local (Node.js 24.12+)
 
@@ -24,7 +38,8 @@ node --env-file=.env src/main.ts
 Compose mounts `./.pi` at `/home/node/.pi`. Create it before starting Compose
 and ensure the container's `node` user (UID/GID 1000:1000) owns it and can
 read and write it. If your host UID differs, adjust the bind mount ownership
-before login. Use the device-code option for login inside the container.
+before login. For `openai-codex`, choose device code. For `openai`, follow the
+browser link and paste the final redirect URL at the prompt if needed.
 
 ```sh
 mkdir -p -m 700 .pi
