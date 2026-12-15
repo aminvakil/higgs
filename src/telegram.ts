@@ -15,7 +15,7 @@ export function telegram(token: string, owner: number) {
   }
   const bot = new Bot(token);
   // grammY declares the older abort-controller type, but accepts native signals.
-  type ApiSignal = Parameters<typeof bot.api.sendMessage>[3];
+  type ApiSignal = Parameters<typeof bot.api.sendRichMessage>[3];
   function confirm(message: Message, method: string) {
     if (message?.chat?.id !== owner || !Number.isSafeInteger(message.message_id)) {
       throw new Error(`Invalid Telegram ${method} result`);
@@ -77,7 +77,7 @@ export function telegram(token: string, owner: number) {
       }
     },
     async send(text: string, signal: AbortSignal) {
-      confirm(await bot.api.sendMessage(owner, text, {}, signal as ApiSignal), "sendMessage");
+      confirm(await bot.api.sendRichMessage(owner, { markdown: text }, {}, signal as ApiSignal), "sendRichMessage");
     },
     async sendFile(path: string, signal: AbortSignal) {
       confirm(await bot.api.sendDocument(owner, new InputFile(path), {}, signal as ApiSignal), "sendDocument");

@@ -102,9 +102,11 @@ export function delivery(harness: Harness, send: ReturnType<typeof outgoing>["se
           }
         }
 
-        // Telegram limits plain text to 4096 characters. Don't split a surrogate pair.
+        // Cap rich messages at 32,768 UTF-16 code units without splitting a surrogate pair.
         const state = task.state.checkpoint;
-        const chunk = Array.from(text.slice(state.offset, state.offset + 8192)).slice(0, 4096).join("");
+        let offset = Math.min(state.offset + 32_768, text.length);
+        if (offset < text.length && /[\uD800-\uDBFF]/.test(text[offset - 1])) offset--;
+        const chunk = text.slice(state.offset, offset);
         try {
           // Telegram rejects blank messages. Still checkpoint the skipped span.
           if (chunk.trim()) {
@@ -122,7 +124,6 @@ export function delivery(harness: Harness, send: ReturnType<typeof outgoing>["se
           });
           return runtime.sleepUntil(runtime.now() + delay * 1000, { ...state, retries: state.retries + 1 }, context);
         }
-        const offset = state.offset + chunk.length;
         await runtime.commit(() => offset >= text.length ? completed : {
           status: "running", checkpoint: { phase: "send", offset, retries: 0 },
         }, context);
