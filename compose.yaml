@@ -4,9 +4,7 @@ services:
     image: ghcr.io/aminvakil/higgs:latest
     restart: always
     init: true
-    environment:
-      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?Set TELEGRAM_BOT_TOKEN in .env}
-      TELEGRAM_USER_ID: ${TELEGRAM_USER_ID:?Set TELEGRAM_USER_ID in .env}
+    env_file: .env
     volumes:
       - ./.pi:/home/node/.pi
       - /etc/localtime:/etc/localtime:ro
