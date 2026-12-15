@@ -60,6 +60,9 @@ Skip login for API keys. Pi also reads optional custom providers from
 
 ## Local (Node.js 24.12+)
 
+Direct Node.js runs are **not sandboxed**. Tools run as your user and can read
+`auth.json`. Use Compose for isolation.
+
 ```sh
 npm ci
 export HIGGS_HOME="${HIGGS_HOME:-$PWD/.pi}"
@@ -71,17 +74,33 @@ node --env-file=.env src/main.ts
 
 ## Docker Compose
 
-Compose mounts `./.pi` at `/home/node/.pi`. Create it before starting Compose
-and ensure the container's `node` user (UID/GID 1000:1000) owns it and can
-read and write it. If your host UID differs, adjust the bind mount ownership
-before login. For `openai-codex`, choose device code. For `openai`, follow the
-browser link and paste the final redirect URL at the prompt if needed.
+Create both bind mounts before starting Compose. `./.pi` must be writable by
+Higgs's `node` user and `./.sandbox` by the sandbox's `devel` user (both UID
+1000). Adjust ownership if your host UID differs. For `openai-codex`, choose
+device code. For `openai`, follow the browser link and paste the final redirect
+URL at the prompt if needed.
 
 ```sh
-mkdir -p -m 700 .pi
+mkdir -p -m 700 .pi .sandbox
 docker compose pull
-docker compose run --rm --no-deps -w /home/node/.pi higgs pi-ai login openai-codex
+docker compose run --rm -w /home/node/.pi higgs pi-ai login openai-codex
 docker compose up -d
 ```
 
-The resulting `./.pi/auth.json` is `/home/node/.pi/auth.json` inside the container.
+The resulting `./.pi/auth.json` is `/home/node/.pi/auth.json` inside Higgs.
+
+### Arch Linux sandbox
+
+Higgs shares the sandbox's Docker network namespace. SSH listens only on
+their shared `127.0.0.1`, not on the Docker bridge or a host port. **Any process
+in that namespace can log in as `devel` without a password or client key.**
+Don't share it with other services. Both containers have outbound internet.
+If SSH fails, Higgs never runs tools locally.
+
+- `./.pi` and the variables from `.env` are available only to Higgs.
+- `./.sandbox` mounts at `/home/devel`. It keeps the workspace, skills and
+  scripts across container recreation. Higgs accesses them through pi-env
+  over SSH for both chat and scheduled runs.
+- The Arch image includes `ffmpeg` and `yt-dlp`. The `devel` user has
+  passwordless sudo to install other packages with `pacman`. Those additions
+  survive a restart but not container recreation.
