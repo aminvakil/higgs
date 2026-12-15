@@ -60,7 +60,7 @@ const maxBacklog = 32;
 export async function backlog(harness: Harness, context: Context, reserved = 0) {
   const { tasks } = await harness.inspect(context);
   const ids = tasks.filter(({ record }) => {
-    if (record.kind !== timerKind) return record.kind === "higgs.reply" || record.kind === "higgs.incoming";
+    if (record.kind !== timerKind) return record.kind === "higgs.reply";
     if (!("checkpoint" in record.state)) return false;
     const { phase } = record.state.checkpoint as State;
     return phase === "run" || phase === "finish";

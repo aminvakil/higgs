@@ -1,13 +1,13 @@
 import { join } from "node:path";
-import { BACKGROUND_CONTEXT as ctx, withAbortSignal, withCancel } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT as ctx, withAbortSignal, withCancel, type Context } from "@earendil-works/chord/context";
 import {
-  configure, createRegistry, defineDoc, defineExtension, defineTask, Harness, InboxDoc, LiveDoc,
-  ResetEntry, ROOT_CONVERSATION_ID, wrapTool, type AgentChange, type HarnessOptions, type SubmissionId,
+  configure, createRegistry, defineDoc, defineExtension, Harness, InboxDoc, LiveDoc,
+  ResetEntry, ROOT_CONVERSATION_ID, wrapTool, type AgentChange, type HarnessOptions,
 } from "@earendil-works/pi-durable";
 import { getOrThrow } from "@earendil-works/pi-durable/env";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools, createBashTool } from "@earendil-works/pi-durable/tools";
-import { background, completed, delivery, Outbox } from "./delivery.ts";
+import { background, delivery, Outbox } from "./delivery.ts";
 import type { execution } from "./execution.ts";
 import { log, logging } from "./logging.ts";
 import { backlog, checkTimers, scheduler, timerKind } from "./schedule.ts";
@@ -94,9 +94,7 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
   const identity = await harness.snapshot(Identity, ctx);
   if (identity?.botId !== botId || identity.ownerId !== ownerId) {
     await harness.close(ctx);
-    throw new Error(identity
-      ? "This Higgs session belongs to a different Telegram bot or owner"
-      : "This session predates Telegram identity binding. Use a new Higgs data directory.");
+    throw new Error("This Higgs session is not bound to the configured Telegram bot and owner");
   }
 
   const sender = outgoing(harness, telegram);
@@ -114,15 +112,9 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
   for (const { record } of tasks) {
     if (record.kind === timerKind && !timers.has(record.id)) await harness.abortTask(record.id, ctx);
   }
-  // Settle inputs left behind by a task-only abort before this version.
-  const inbox = await harness.snapshot(InboxDoc, root.id, ctx);
-  if (inbox?.items.some(item => item.mode !== "write")) {
-    const run = (await harness.snapshot(LiveDoc, root.id, ctx))?.run;
-    if (!run || (await harness.getTask(run.taskId, ctx))?.abortRequested) await root.abort(ctx);
-  }
 
   // Polling is sequential. Finish admission even if shutdown starts during the commit.
-  async function admit(requestId: string, message: OwnerMessage, context = ctx) {
+  async function admit(requestId: string, message: OwnerMessage, context: Context) {
     while (true) {
       context.abortSignal?.throwIfAborted();
       const result = await root.commit(async tx => {
@@ -143,30 +135,6 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
     }
   }
 
-  // Old versions acknowledged incoming tasks before admission. Replay only those
-  // in creation order before installing their handlers (admit itself resumes work).
-  const legacy = tasks.map(t => t.record).filter(t => t.kind === "higgs.incoming");
-  if (legacy.length) {
-    type Incoming = { requestId: string; content: string };
-    for (const task of legacy.sort((a, b) => a.id - b.id)) {
-      if (task.abortRequested) continue;
-      const { requestId, content } = task.input as Incoming;
-      await admit(requestId, { type: "input", content });
-    }
-    const incoming = defineTask<Incoming, { phase: "admit" } | { phase: "finish"; submission: SubmissionId }, null>({
-      name: "higgs.incoming", version: 1, initial: () => ({ phase: "admit" }),
-      phases: {
-        admit: (_, runtime, context) => runtime.commit(() => completed, context),
-        finish: (task, runtime, context) => runtime.commit(async tx => {
-          await tx.createTask(reply, { submission: task.state.checkpoint.submission }, background);
-          return completed;
-        }, context),
-      },
-      abort: (_, runtime, context) =>
-        runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
-    });
-    registry.install(defineExtension({ name: "higgs.legacy", tasks: [incoming] }));
-  }
   await sender.watchTyping();
   harness.resume();
 
