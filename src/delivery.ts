@@ -1,16 +1,21 @@
 import { contentText } from "@earendil-works/pi-ai";
 import {
-  AssistantEntry, defineDoc, defineTask, LiveDoc, ResetEntry,
-  type Harness, type SubmissionId, type TaskId, type Tx,
+  AssistantEntry, defineDoc, defineEntry, defineTask, InboxDoc, LiveDoc, ResetEntry,
+  type ConversationId, type EntryId, type Harness, type SubmissionId, type SubmissionRecord, type TaskId, type Tx,
 } from "@earendil-works/pi-durable";
 import { log } from "./logging.ts";
 import { TelegramFailure, type outgoing } from "./telegram.ts";
 
-export const Outbox = defineDoc<{ tail?: TaskId; interrupted?: Record<string, true> }>({
+const Outbox = defineDoc<{ tail?: TaskId; interrupted?: Record<string, true> }>({
   kind: "higgs.outbox", scope: "session", version: 1,
   initial: () => ({}), checkpointWhen: () => true,
 });
-type Reply = { submission: SubmissionId };
+export const AgentStatus = defineEntry<string>("higgs.agent-status");
+const Reported = defineDoc<{ answers: EntryId[] }>({
+  kind: "higgs.reported", scope: "conversation", history: "latest", fork: "initial", version: 1,
+  initial: () => ({ answers: [] }), checkpointWhen: () => true,
+});
+type Reply = { submission: SubmissionId; agent?: string };
 type State =
   | { phase: "settle" }
   | { phase: "send"; offset: number; retries: number };
@@ -18,11 +23,56 @@ const firstChunk = { phase: "send", offset: 0, retries: 0 } as const;
 export const completed = { status: "terminal", outcome: { status: "completed", result: null } } as const;
 export const background = { ownership: { kind: "conversation" }, background: true } as const;
 
+// Only an intentional stop or reset suppresses an aborted reply. Foreground
+// subagent submissions notify their tool and have no Telegram reply task.
+export async function interruptReplies(tx: Tx, conversation: ConversationId) {
+  const { run } = await tx.doc(LiveDoc, conversation);
+  const { items } = await tx.doc(InboxDoc, conversation);
+  const ids = [...(run?.inputs ?? []), ...items.filter(item => item.mode !== "write").map(item => item.id)];
+  if (!ids.length) return ids;
+  const outbox = await tx.doc(Outbox);
+  outbox.interrupted ??= {};
+  for (const id of ids) {
+    if (!(await tx.submission(id))?.notify) outbox.interrupted[id] = true;
+  }
+  return ids;
+}
+
+export async function pendingRun(tx: Tx, input: SubmissionRecord) {
+  const { run } = await tx.doc(LiveDoc, input.conversationId);
+  if (!run) throw new Error(`No active run for pending input ${input.id}`);
+  return run.taskId;
+}
+
 async function replySource(tx: Tx, id: SubmissionId) {
   const result = await tx.submission(id);
   if (result?.type === "input") return result;
-  if (result?.type === "write" && result.status === "done" && await tx.entry(ResetEntry, result.entry)) return result;
-  throw new Error("Missing reply input or completed reset");
+  if (result?.type === "write" && result.status === "done") {
+    const entry = await tx.entry(result.entry);
+    if (ResetEntry.is(entry)) return { ...result, text: "Started a new conversation." };
+    if (AgentStatus.is(entry)) return { ...result, text: entry.data };
+  }
+  throw new Error("Missing reply input or completed command");
+}
+
+export async function answerText(tx: Tx, id: EntryId) {
+  const entry = await tx.entry(AssistantEntry, id);
+  const messages = entry?.model;
+  const answer = messages?.[0];
+  // A settled input points to one final assistant message. contentText alone
+  // would silently skip unknown blocks or coerce malformed text.
+  if (!Array.isArray(messages) || messages.length !== 1 || answer?.role !== "assistant" ||
+      !["stop", "length", "toolUse"].includes(answer.stopReason) ||
+      !Array.isArray(answer.content) || !answer.content.every(block =>
+        block?.type === "thinking" || block?.type === "toolCall" ||
+        (block?.type === "text" && typeof block.text === "string"))) {
+    throw new Error(`Missing or invalid assistant entry ${id}`);
+  }
+  if (answer.stopReason === "length") {
+    return { text: "The model hit its output limit. The request may be incomplete; check any actions before retrying.", isError: true };
+  }
+  const text = contentText(answer.content);
+  return text.trim() ? { text, isError: false } : { text: "The model returned no final text.", isError: true };
 }
 
 export function delivery(harness: Harness, send: ReturnType<typeof outgoing>["send"]) {
@@ -36,17 +86,29 @@ export function delivery(harness: Harness, send: ReturnType<typeof outgoing>["se
       settle: (task, runtime, context) => runtime.commit(async tx => {
         const input = await replySource(tx, task.input.submission);
         if (input.status === "queued" || input.status === "placed") {
-          const { run } = await tx.doc(LiveDoc, input.conversationId);
-          if (!run) throw new Error(`No active run for pending input ${input.id}`);
-          return { status: "waiting", on: [run.taskId], policy: "allSettled", checkpoint: task.state.checkpoint };
+          return {
+            status: "waiting", on: [await pendingRun(tx, input)], policy: "allSettled", checkpoint: task.state.checkpoint,
+          };
         }
         const outbox = await tx.doc(Outbox);
-        // /new confirms once. Keep answers that finished before the abort and report unrelated failures.
+        // Keep answers that finished before the abort and report unrelated failures.
         if (outbox.interrupted?.[input.id]) {
           delete outbox.interrupted[input.id];
           if (input.reason === "aborted") return completed;
         }
+        // A steer and the original input can settle with the same final answer.
+        if (task.input.agent && input.type === "input" && input.status === "done") {
+          const reported = await tx.doc(Reported, input.conversationId);
+          if (reported.answers.includes(input.answer)) return completed;
+          reported.answers.push(input.answer);
+        }
         if (input.status === "unanswered") {
+          if (task.input.agent) {
+            // Only the first input reports a shared failure. Identical reasons alone
+            // don't identify a run, especially after a queued follow-up starts.
+            const { runFailure } = await tx.doc(LiveDoc, input.conversationId);
+            if (runFailure && runFailure.inputs.indexOf(input.id) > 0) return completed;
+          }
           log("error", "Input unanswered", { submission: input.id, reason: input.reason });
         }
         // Only settled replies take a place in Telegram's send order.
@@ -64,27 +126,11 @@ export function delivery(harness: Harness, send: ReturnType<typeof outgoing>["se
         if (result.status === "unanswered") {
           text = "I couldn't complete that request. Reason: " + result.reason;
         } else if (result.type === "write") {
-          text = "Started a new conversation.";
+          text = result.text;
         } else {
-          const entry = await harness.commit(tx => tx.entry(AssistantEntry, result.answer), context);
-          const messages = entry?.model;
-          const answer = messages?.[0];
-          // A settled input points to one final assistant message. contentText alone
-          // would silently skip unknown blocks or coerce malformed text.
-          if (!Array.isArray(messages) || messages.length !== 1 || answer?.role !== "assistant" ||
-              !["stop", "length", "toolUse"].includes(answer.stopReason) ||
-              !Array.isArray(answer.content) || !answer.content.every(block =>
-                block?.type === "thinking" || block?.type === "toolCall" ||
-                (block?.type === "text" && typeof block.text === "string"))) {
-            throw new Error(`Missing or invalid assistant entry ${result.answer}`);
-          }
-          if (answer.stopReason === "length") {
-            text = "The model hit its output limit. The request may be incomplete; check any actions before retrying.";
-          } else {
-            const content = contentText(answer.content);
-            text = content.trim() ? content : "The model returned no final text.";
-          }
+          text = (await harness.commit(tx => answerText(tx, result.answer), context)).text;
         }
+        if (task.input.agent) text = `${task.input.agent}:\n\n${text}`;
 
         // Cap rich messages at 32,768 UTF-16 code units without splitting a surrogate pair.
         const state = task.state.checkpoint;

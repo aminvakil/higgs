@@ -1,7 +1,6 @@
-import type { Context } from "@earendil-works/chord/context";
 import {
-  defineDoc, defineExtension, defineTask, defineTool, SubmissionSettled,
-  type ConversationId, type Harness, type SubmissionId, type TaskId, type Tx,
+  configure, defineDoc, defineExtension, defineTask, defineTool, SubmissionSettled,
+  type ConversationId, type Cursor, type Harness, type SubmissionId, type TaskId, type Tx,
 } from "@earendil-works/pi-durable";
 import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { Cron } from "croner";
@@ -57,15 +56,25 @@ type State =
 // A scheduled run occupies a slot from child creation until the same commit
 // replaces it with its reply. Derive capacity from live tasks, including after restart.
 const maxBacklog = 32;
-export async function backlog(harness: Harness, context: Context, reserved = 0) {
-  const { tasks } = await harness.inspect(context);
-  const ids = tasks.filter(({ record }) => {
-    if (record.kind !== timerKind) return record.kind === "higgs.reply";
-    if (!("checkpoint" in record.state)) return false;
-    const { phase } = record.state.checkpoint as State;
-    return phase === "run" || phase === "finish";
-  }).map(({ record }) => record.id);
-  return ids.length >= maxBacklog - reserved ? ids : [];
+export async function backlog(tx: Tx, reserved = 0) {
+  // Count on the admission commit's snapshot so parallel tools can't claim the same slot.
+  const ids: TaskId[] = [];
+  for (const status of ["pending", "running", "waiting", "sleeping", "completing"] as const) {
+    let cursor: Cursor | undefined;
+    do {
+      const page = await tx.scanTasks({ status }, maxBacklog, cursor);
+      for (const record of page.items) {
+        if (record.kind === timerKind) {
+          const phase = (record.state.checkpoint as State | undefined)?.phase;
+          if (phase !== "run" && phase !== "finish") continue;
+        } else if (record.kind !== "higgs.reply") continue;
+        ids.push(record.id);
+        if (ids.length >= maxBacklog - reserved) return ids;
+      }
+      cursor = page.next;
+    } while (cursor);
+  }
+  return [];
 }
 
 const timestamp = /^\d{4}-\d\d-\d\dT/;
@@ -120,13 +129,16 @@ export function scheduler(harness: Harness, reply: ReturnType<typeof delivery>) 
         return { status: "running", checkpoint: { phase: "start" } };
       }, ctx),
       async start(task, runtime, ctx) {
-        // Leave one slot for the owner to pause or cancel jobs during a flood wait.
-        const on = await backlog(harness, ctx, 1);
         return runtime.commit(async tx => {
           const job = (await tx.doc(Jobs)).items.find(j => j.taskId === task.id);
           if (!job) return completed;
+          // Leave one slot for the owner to pause or cancel jobs during a flood wait.
+          const on = await backlog(tx, 1);
           if (on.length) return { status: "waiting", on, policy: "any", checkpoint: { phase: "start" } };
           const child = await tx.createConversation({ ownership: { kind: "task", taskId: task.id } });
+          await configure(tx, child.id, {
+            instructions: "This is a scheduled run. Execute the prompt now; do not schedule it again. Your final answer is delivered as plain text to your owner on Telegram.",
+          });
           return {
             status: "running",
             checkpoint: { phase: "run", conversation: child.id, prompt: job.prompt },

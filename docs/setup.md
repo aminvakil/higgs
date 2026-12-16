@@ -16,14 +16,15 @@ For example:
 ```
 
 Higgs reads this optional file before each model request. The `<preferences>`
-section of pi-durable's system prompt includes these instructions for both
-Telegram chats and scheduled runs. Edits take effect without a restart.
+section of pi-durable's system prompt includes these instructions for
+Telegram chats, subagents and scheduled runs. Edits take effect without a restart.
 
 ## Web access
 
 With OpenAI Codex, OpenAI Responses or Anthropic Messages, Higgs offers
-`web-search` in chats and scheduled runs. It uses the configured model and
-credentials for a separate request with just the query and optional purpose.
+`web-search` in chats, subagents and scheduled runs. It uses the calling
+agent’s model and credentials for a separate request with just the query
+and optional purpose.
 The provider must support native web search. Its usage and fees apply.
 
 The Compose sandbox includes the `web-browser` skill for interactive pages and
@@ -40,7 +41,7 @@ filter their results. Each script runs in a QuickJS worker with a 256 MiB heap
 limit and a five-minute deadline, including time spent waiting for tools.
 File and shell calls use the same local or SSH environment as direct calls.
 Scripts can also use `web-search` when available. The model must call
-`schedule` and `send_file` directly, outside scripts.
+`schedule`, `subagent` and `send_file` directly, outside scripts.
 
 ## Telegram activity
 
@@ -50,12 +51,46 @@ and failures. Long inputs and outputs are shortened. The final reply replaces
 the draft; the activity isn't saved as extra chat messages. Scheduled runs
 send only their final replies.
 
+## Subagents
+
+Ask Higgs to delegate work to named subagents. For example:
+
+- “Use two subagents to compare rail and bus routes. Give me one recommendation.”
+- “Start a background agent named Hotels to find rooms near the station.”
+- “Tell Hotels to focus on rooms under €100.” To queue a follow-up instead of
+  steering the current work, say “After Hotels finishes, ask it about breakfast.”
+- “Wait for Hotels and summarize its findings.” Or “Stop Hotels.”
+
+By default Higgs waits for the results and answers once. Background agents
+send labeled replies directly to Telegram, without a second model pass. Higgs
+can retrieve the latest result with `wait`. Further messages to an agent keep
+its previous delivery mode by default. To change modes, ask for a separate
+follow-up or wait until the agent is idle. Stopping cancels current and queued
+work without forgetting the agent.
+
+Background work shares the Telegram delivery limit with scheduled jobs and
+chat replies. If accepting more work would use the last slot reserved for
+you, Higgs declines the delegation. Retry once deliveries resume.
+
+Each agent gets a fresh conversation and keeps its own history across restarts.
+It shares the workspace and preferences, not the main chat transcript. Agents
+inherit the model and thinking level unless you specify a different available
+`provider/modelId` and supported level at creation. Model usage applies separately.
+
+Agents default to `read` and, when available, `web-search`. Higgs can select a
+different tool list at creation, including `codemode`, `bash`, `edit` and `write`.
+Shell access can change files. Agents cannot use `send_file`, schedule jobs or
+spawn more agents. Scheduled runs cannot delegate.
+
 ## Telegram commands
 
-Send `/new` on its own to stop the current request, cancel queued requests,
-and start with an empty chat context and codemode store. Earlier messages stay
-in SQLite. Scheduled jobs, completed replies awaiting delivery, workspace files,
-and preferences are preserved.
+Send `/agents` on its own to see names, activity, models and thinking levels
+without a model request, even while Higgs is working.
+
+Send `/new` on its own to stop the current request and subagents, cancel queued
+requests, and start with an empty chat context, agent list and codemode store.
+Earlier messages stay in SQLite. Scheduled jobs, completed replies awaiting
+delivery, workspace files, and preferences are preserved.
 
 ## Logging
 

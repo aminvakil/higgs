@@ -2,20 +2,21 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT as ctx, withAbortSignal, withCancel, type Context } from "@earendil-works/chord/context";
 import { CODEMODE_OPTIONS_PREFIX, CodemodeSandbox, parseCodemodeSource } from "@earendil-works/pi-codemode";
 import {
-  configure, createRegistry, defineDoc, defineExtension, Harness, InboxDoc, LiveDoc,
+  configure, createRegistry, defineDoc, defineExtension, Harness, LiveDoc,
   ResetEntry, ROOT_CONVERSATION_ID, wrapTool, type AgentChange, type HarnessOptions,
 } from "@earendil-works/pi-durable";
 import { CodemodeStoreDoc, createCodemodeExtension, createCodemodeTool } from "@earendil-works/pi-durable/codemode";
 import { getOrThrow } from "@earendil-works/pi-durable/env";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools, createBashTool } from "@earendil-works/pi-durable/tools";
-import { background, delivery, Outbox } from "./delivery.ts";
+import { AgentStatus, background, delivery, interruptReplies } from "./delivery.ts";
 import type { execution } from "./execution.ts";
 import { log, logging } from "./logging.ts";
 import { backlog, checkTimers, scheduler, timerKind } from "./schedule.ts";
 import { personal } from "./skills.ts";
+import { Agents, agentStatus, subagents } from "./subagent.ts";
 import { fileTool, outgoing, type OwnerMessage, type telegram } from "./telegram.ts";
-import { webSearch } from "./web-search.ts";
+import { supportsWebSearch, webSearch } from "./web-search.ts";
 
 const timeoutSeconds = 300;
 const timeoutDescription = `Default and maximum timeout: ${timeoutSeconds} seconds.`;
@@ -59,8 +60,8 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
   registry.install(CodingTools);
   registry.install({ ...createCodemodeExtension(codemode), wraps: [scriptTimeout] });
   registry.install(logging);
-  const search = webSearch(agent.model);
-  if (search) registry.install(search);
+  // Register once; each conversation enables search according to its own model.
+  registry.install(defineExtension({ name: "higgs.web-search", tools: [webSearch] }));
   registry.install(defineExtension({
     name: "higgs.shell",
     wraps: [wrapTool(createBashTool(), bash => {
@@ -91,9 +92,11 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
       if (report.kind === "extension_error" && report.extension === instructions.name && report.task) {
         // Abort before pi-durable can use stale sections. Only conversation abort
         // also withdraws queued inputs; background replies and timers survive.
-        const abort = report.task.conversationId === ROOT_CONVERSATION_ID
-          ? root.abort(ctx)
-          : harness.abortTask(report.task.id, ctx);
+        const id = report.task.conversationId;
+        const abort = id === ROOT_CONVERSATION_ID ? root.abort(ctx) : harness.conversation(id, ctx).then(child => {
+          if (!child) throw new Error(`Missing conversation ${id}`);
+          return child.abort(ctx);
+        });
         onReport?.(report);
         return abort;
       }
@@ -102,7 +105,7 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
     settings: { afterFailedRun: "continue", stream: { timeoutMs: 120_000 } },
     conversationCreated: async (tx, conversation) => {
       if (conversation.id !== ROOT_CONVERSATION_ID) {
-        await configure(tx, conversation.id, { extensions: { remove: [scheduling] } });
+        await configure(tx, conversation.id, { extensions: { remove: [scheduling, delegation] } });
       }
     },
   }, ctx);
@@ -122,11 +125,18 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
   const sender = outgoing(harness, telegram);
   const reply = delivery(harness, sender.send);
   const scheduling = scheduler(harness, reply);
+  const delegation = subagents(reply);
   registry.install(defineExtension({
     name: "higgs.telegram", tasks: [reply], tools: [fileTool(env, sender.sendFile)],
   }));
   registry.install(scheduling);
-  await root.configure({ ...agent, cwd: env.cwd, maxTurns: agent.maxTurns ?? 32 }, ctx);
+  registry.install(delegation);
+  const catalog = typeof models === "function" ? models() : models;
+  const model = agent.model && catalog.getModel(agent.model.provider, agent.model.modelId);
+  await root.configure({
+    tools: model && supportsWebSearch(model) ? null : { remove: [webSearch] },
+    ...agent, cwd: env.cwd, maxTurns: agent.maxTurns ?? 32,
+  }, ctx);
   // A crash can land between removing a job and marking its timer aborted.
   // Finish those cancellations before any scheduled work can resume.
   const timers = await harness.commit(checkTimers, ctx);
@@ -142,19 +152,31 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
       const result = await root.commit(async tx => {
         // admit deduplicates the submission, but we must not create a second delivery either.
         if (await tx.submissionByRequest(root.id, requestId)) return;
+        const on = await backlog(tx);
+        if (on.length) return { on };
         // Conversation abort withdraws the inbox at the mark, not when the run exits.
         const { run } = await tx.doc(LiveDoc, root.id);
-        if (run && (await tx.task(run.taskId))?.abortRequested) return { aborting: run.taskId };
-        if (message.type === "new") (await tx.doc(CodemodeStoreDoc, root.id)).values = {};
-        // The same write as root.reset(), with a request ID and a reply in this commit.
-        const submission = await root.admit(tx, message.type === "new"
-          ? { type: "write", requestId, entry: { kind: ResetEntry.kind, head: "self" } }
-          : { ...message, requestId });
+        if (run && (await tx.task(run.taskId))?.abortRequested) return { on: [run.taskId] };
+        if (message.type === "new") {
+          (await tx.doc(CodemodeStoreDoc, root.id)).values = {};
+          (await tx.doc(Agents)).items = [];
+        }
+        // Passive commands and their replies are durable without starting a model turn.
+        const submission = await root.admit(tx, message.type === "input" ? { ...message, requestId } : {
+          type: "write", requestId, entry: message.type === "new"
+            ? { kind: ResetEntry.kind, head: "self" }
+            : { kind: AgentStatus.kind, data: await agentStatus(tx) },
+        });
         await tx.createTask(reply, { submission }, background);
         return { submission };
       }, ctx);
-      if (result?.aborting === undefined) return result?.submission;
-      await harness.waitForTask(result.aborting, context);
+      if (!result?.on) return result?.submission;
+      const waiter = withCancel(context);
+      try {
+        await Promise.race(result.on.map(id => harness.waitForTask(id, waiter.context)));
+      } finally {
+        waiter.cancel();
+      }
     }
   }
 
@@ -170,27 +192,19 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
         // Check before interrupting: a replay must not stop a newer conversation.
         const fresh = await root.commit(async tx => {
           if (await tx.submissionByRequest(root.id, requestId)) return false;
-          const { run } = await tx.doc(LiveDoc, root.id);
-          const { items } = await tx.doc(InboxDoc, root.id);
-          const outbox = await tx.doc(Outbox);
-          outbox.interrupted ??= {};
-          for (const id of run?.inputs ?? []) outbox.interrupted[id] = true;
-          for (const item of items) if (item.mode !== "write") outbox.interrupted[item.id] = true;
+          await interruptReplies(tx, root.id);
           return true;
         }, context);
         if (!fresh) return;
         // Withdraw queued inputs before the reset, even when they fill the backlog.
         // Background replies and timers survive. Polling won't acknowledge until admit commits.
         await root.abort(ctx);
-      }
-      while (true) {
-        const on = await backlog(harness, context);
-        if (!on.length) break;
-        const waiter = withCancel(context);
-        try {
-          await Promise.race(on.map(id => harness.waitForTask(id, waiter.context)));
-        } finally {
-          waiter.cancel();
+        // No new agents can start once the root is idle.
+        for (const agent of (await harness.snapshot(Agents, ctx))?.items ?? []) {
+          const child = await harness.conversation(agent.id, ctx);
+          if (!child) throw new Error(`Missing conversation for ${agent.name}`);
+          await child.commit(tx => interruptReplies(tx, child.id), ctx);
+          await child.abort(ctx);
         }
       }
       const submission = await admit(requestId, message, context);

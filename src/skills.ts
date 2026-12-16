@@ -50,18 +50,24 @@ export function personal(home: string, toolHome: string, env: ExecutionEnv) {
   return defineExtension({
     name: "higgs.personal",
     sections: [
-      section("higgs", ({ conversationId }) => [
-        "You are Higgs, a personal assistant. Your final answer is delivered as plain text to your owner on Telegram.",
-        "Use system local time by default. Run date -Iseconds in bash to check the current time and UTC offset.",
-        env instanceof RemoteExecutionEnv
-          ? "Tools run in an Arch Linux container as devel with passwordless sudo. Use pacman for packages."
-          : "",
-        `Read a matching SKILL.md before using a skill. To add one, write ${skills}/<name>/SKILL.md`,
-        "with YAML front matter (name, description) between --- lines and Markdown instructions.",
-        `Keep supporting scripts in ${join(toolHome, "scripts")} or alongside the skill. Never expose credentials.`,
+      section("higgs", ({ conversationId, agent }) => [
+        "You are Higgs, a personal assistant.",
+        "Use system local time by default.",
+        agent.tools.some(t => t.name === "bash") && [
+          "Run date -Iseconds in bash to check the current time and UTC offset.",
+          env instanceof RemoteExecutionEnv
+            ? "Tools run in an Arch Linux container as devel with passwordless sudo. Use pacman for packages."
+            : "",
+        ].filter(Boolean).join("\n"),
+        "Never expose credentials. Read a matching SKILL.md before using a skill.",
+        agent.tools.some(t => t.name === "write") && [
+          `To add a skill, write ${skills}/<name>/SKILL.md`,
+          "with YAML front matter (name, description) between --- lines and Markdown instructions.",
+          `Keep supporting scripts in ${join(toolHome, "scripts")} or alongside the skill.`,
+        ].join("\n"),
         conversationId === ROOT_CONVERSATION_ID
-          ? "Use the schedule tool for reminders and scheduled work, not shell timers."
-          : "This is a scheduled run. Execute the prompt now; do not schedule it again.",
+          ? "Your final answer is delivered as plain text to your owner on Telegram. Use the schedule tool for reminders and scheduled work, not shell timers."
+          : "",
       ].filter(Boolean).join("\n")),
       section("preferences", () => preferences(join(home, "AGENTS.md"))),
       section("skills", (_, context) => listSkills(env, skills, context)),

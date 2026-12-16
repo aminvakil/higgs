@@ -8,7 +8,7 @@ import { obj, str } from "@earendil-works/pi-schema";
 import { log } from "./logging.ts";
 import { liveState, progress } from "./progress.ts";
 
-export type OwnerMessage = { type: "input"; content: string } | { type: "new" };
+export type OwnerMessage = { type: "input"; content: string } | { type: "new" | "agents" };
 
 export function telegram(token: string, owner: number) {
   if (!token || !Number.isSafeInteger(owner) || owner <= 0) {
@@ -35,7 +35,9 @@ export function telegram(token: string, owner: number) {
         if (!Number.isSafeInteger(message_id) || message_id < 0) throw new Error("Invalid Telegram message ID");
         // Ephemeral messages all have message_id 0. Redeliveries keep their update ID.
         const id = message_id === 0 ? "update:" + ctx.update.update_id : message_id;
-        await receive(id, ctx.hasCommand("new") && !ctx.match ? { type: "new" } : { type: "input", content: text });
+        if (ctx.hasCommand("new") && !ctx.match) return receive(id, { type: "new" });
+        if (ctx.hasCommand("agents") && !ctx.match) return receive(id, { type: "agents" });
+        await receive(id, { type: "input", content: text });
       });
     },
     async poll(signal: AbortSignal) {
@@ -47,7 +49,10 @@ export function telegram(token: string, owner: number) {
           throw new Error("Invalid Telegram deleteWebhook result");
         }
         const registered = await bot.api.setMyCommands(
-          [{ command: "new", description: "Start a new chat" }],
+          [
+            { command: "new", description: "Start a new chat" },
+            { command: "agents", description: "Show subagents in this chat" },
+          ],
           { scope: { type: "all_private_chats" } }, deadline(15_000),
         );
         if (registered !== true) throw new Error("Invalid Telegram setMyCommands result");
