@@ -1,6 +1,6 @@
 FROM quay.io/aminvakil/archlinux:devel
 
-RUN pacman -Syu --needed --noconfirm openssh git python ffmpeg yt-dlp chromium ttf-liberation nodejs && \
+RUN pacman -Syu --needed --noconfirm openssh git python ffmpeg yt-dlp chromium ttf-liberation nodejs whisper-cpp && \
     rm -rf /var/cache/pacman/pkg/* && \
     passwd -d devel
 
