@@ -9,6 +9,7 @@ import { CodemodeStoreDoc, createCodemodeExtension, createCodemodeTool } from "@
 import { getOrThrow } from "@earendil-works/pi-durable/env";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools, createBashTool } from "@earendil-works/pi-durable/tools";
+import { RemoteExecutionEnv } from "@earendil-works/pi-env";
 import { AgentStatus, background, delivery, interruptReplies } from "./delivery.ts";
 import type { execution } from "./execution.ts";
 import { log, logging } from "./logging.ts";
@@ -81,7 +82,9 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
   }));
   const instructions = personal(home, tools.root, env);
   registry.install(instructions);
-  const harness: Harness = await Harness.open(await openNodeSqliteStorage(join(home, "session.sqlite")), {
+  // Compose shares only the database directory (including SQLite's WAL) with the sandbox.
+  const database = join(home, env instanceof RemoteExecutionEnv ? "db" : ".", "session.sqlite");
+  const harness: Harness = await Harness.open(await openNodeSqliteStorage(database), {
     registry, models, env: () => env,
     onReport(report) {
       if (report.kind === "task_faulted" && report.task.kind === timerKind) {

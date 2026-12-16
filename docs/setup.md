@@ -73,9 +73,11 @@ chat replies. If accepting more work would use the last slot reserved for
 you, Higgs declines the delegation. Retry once deliveries resume.
 
 Each agent gets a fresh conversation and keeps its own history across restarts.
-It shares the workspace and preferences, not the main chat transcript. Agents
-inherit the model and thinking level unless you specify a different available
-`provider/modelId` and supported level at creation. Model usage applies separately.
+It shares the workspace and preferences. The main chat transcript isn't in its
+context, but agents with shell access in Compose can query it in `/history`.
+Agents inherit the model and thinking level unless you specify a different
+available `provider/modelId` and supported level at creation. Model usage applies
+separately.
 
 Agents default to `read` and, when available, `web-search`. Higgs can select a
 different tool list at creation, including `codemode`, `bash`, `edit` and `write`.
@@ -141,14 +143,14 @@ node --env-file=.env src/main.ts
 
 ## Docker Compose
 
-Create both bind mounts before starting Compose. `./.pi` must be writable by
-Higgs's `node` user and `./.sandbox` by the sandbox's `devel` user (both UID
-1000). Adjust ownership if your host UID differs. For `openai-codex`, choose
+Before starting Compose, make `./.pi` and `./.pi/db` writable by Higgs's `node`
+user and `./.sandbox` by the sandbox's `devel` user (both UID 1000). Adjust
+ownership if your host UID differs. For `openai-codex`, choose
 device code. For `openai`, follow the browser link and paste the final redirect
 URL at the prompt if needed.
 
 ```sh
-mkdir -p -m 700 .pi .sandbox
+mkdir -p -m 700 .pi .pi/db .sandbox
 docker compose pull
 docker compose run --rm -w /home/node/.pi higgs pi-ai login openai-codex
 docker compose up -d
@@ -164,7 +166,12 @@ in that namespace can log in as `devel` without a password or client key.**
 Don't share it with other services. Both containers have outbound internet.
 If SSH fails, Higgs never runs tools locally.
 
-- `./.pi` and the variables from `.env` are available only to Higgs.
+- The sandbox mounts `./.pi/db` read-only at `/history`. Any sandbox process,
+  including subagents and scheduled runs, can read the full database with
+  `sqlite3 -readonly /history/session.sqlite`. This includes messages from
+  before `/new`, tool inputs and outputs, and task state. The directory mount
+  includes the live SQLite WAL. Keep only database files there.
+- The rest of `./.pi` and the variables from `.env` are available only to Higgs.
 - `./.sandbox` mounts at `/home/devel`. It keeps the workspace, skills and
   scripts across container recreation. Higgs accesses them through pi-env
   over SSH for both chat and scheduled runs.

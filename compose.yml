@@ -23,6 +23,7 @@ services:
     cap_drop: [NET_RAW]
     volumes:
       - ./.sandbox:/home/devel
+      - ./.pi/db:/history:ro
       - /etc/localtime:/etc/localtime:ro
     healthcheck:
       test: ["CMD", "test", "-s", "/run/sshd.pid"]
