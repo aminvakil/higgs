@@ -138,7 +138,7 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
   const model = agent.model && catalog.getModel(agent.model.provider, agent.model.modelId);
   await root.configure({
     tools: model && supportsWebSearch(model) ? null : { remove: [webSearch] },
-    ...agent, cwd: env.cwd, maxTurns: agent.maxTurns ?? 32,
+    ...agent, cwd: env.cwd, maxTurns: agent.maxTurns ?? 100,
   }, ctx);
   // A crash can land between removing a job and marking its timer aborted.
   // Finish those cancellations before any scheduled work can resume.
