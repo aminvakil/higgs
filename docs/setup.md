@@ -45,10 +45,13 @@ Scripts can also use `web-search` when available. The model must call
 
 ## Telegram groups
 
-Only the account configured by `TELEGRAM_USER_ID` can prompt Higgs. In a group,
-send `/ask@YourBotName question` or reply to one of Higgs's messages. Both work
-with BotFather privacy mode enabled. Higgs also answers plain `@YourBotName`
-mentions if Telegram delivers them. Other group messages are ignored.
+In every group and supergroup, Higgs answers ordinary text messages from
+`TELEGRAM_USER_ID` without needing a mention or reply. It ignores other senders.
+
+To let Telegram deliver ordinary messages, send `/setprivacy` to @BotFather,
+select your bot, choose **Disable**, then remove and re-add it to existing
+groups. With privacy mode enabled, use `/ask@YourBotName question` or reply to
+one of Higgs's messages.
 
 Everyone in the group can see the final reply. Each group has its own history,
 shared across its topics. Use `/new@YourBotName` to reset only that group.

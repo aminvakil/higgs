@@ -28,7 +28,6 @@ function groupMessage(ctx: Filter<Context, "message:text">): OwnerMessage | unde
     if (name !== "/ask" + address || !content) return;
   } else {
     const mention = ctx.entities("mention").find(e => e.text.toLowerCase() === address);
-    if (!mention && !replyingToHiggs) return;
     if (mention?.offset === 0) content = text.slice(mention.length).trimStart() || text;
   }
   if (replyingToHiggs) {
