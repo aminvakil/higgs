@@ -68,7 +68,7 @@ export function personal(home: string, toolHome: string, env: ExecutionEnv) {
           `Keep supporting scripts in ${join(toolHome, "scripts")} or alongside the skill.`,
         ].join("\n"),
         conversationId === ROOT_CONVERSATION_ID
-          ? "Your final answer is delivered as plain text to your owner on Telegram. Use the schedule tool for reminders and scheduled work, not shell timers."
+          ? "Your final answer is sent to your owner using Telegram's native Rich Markdown. Use the schedule tool for reminders and scheduled work, not shell timers."
           : "",
       ].filter(Boolean).join("\n")),
       section("preferences", () => preferences(join(home, "AGENTS.md"))),

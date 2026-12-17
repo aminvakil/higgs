@@ -137,7 +137,7 @@ export function scheduler(harness: Harness, reply: ReturnType<typeof delivery>) 
           if (on.length) return { status: "waiting", on, policy: "any", checkpoint: { phase: "start" } };
           const child = await tx.createConversation({ ownership: { kind: "task", taskId: task.id } });
           await configure(tx, child.id, {
-            instructions: "This is a scheduled run. Execute the prompt now; do not schedule it again. Your final answer is delivered as plain text to your owner on Telegram.",
+            instructions: "This is a scheduled run. Execute the prompt now; do not schedule it again. Your final answer is sent to your owner using Telegram's native Rich Markdown.",
           });
           return {
             status: "running",
