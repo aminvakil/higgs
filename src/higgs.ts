@@ -3,7 +3,8 @@ import { BACKGROUND_CONTEXT as ctx, withAbortSignal, withCancel, type Context } 
 import { CODEMODE_OPTIONS_PREFIX, CodemodeSandbox, parseCodemodeSource } from "@earendil-works/pi-codemode";
 import {
   configure, createRegistry, defineDoc, defineExtension, Harness, LiveDoc,
-  ResetEntry, ROOT_CONVERSATION_ID, wrapTool, type AgentChange, type HarnessOptions,
+  ResetEntry, ROOT_CONVERSATION_ID, wrapTool,
+  type AgentChange, type Conversation, type ConversationId, type HarnessOptions,
 } from "@earendil-works/pi-durable";
 import { CodemodeStoreDoc, createCodemodeExtension, createCodemodeTool } from "@earendil-works/pi-durable/codemode";
 import { getOrThrow } from "@earendil-works/pi-durable/env";
@@ -16,7 +17,9 @@ import { log, logging } from "./logging.ts";
 import { backlog, checkTimers, scheduler, timerKind } from "./schedule.ts";
 import { personal } from "./skills.ts";
 import { Agents, agentStatus, subagents } from "./subagent.ts";
-import { fileTool, outgoing, type OwnerMessage, type telegram } from "./telegram.ts";
+import {
+  fileTool, outgoing, type GroupReply, type MessageSource, type OwnerMessage, type telegram,
+} from "./telegram.ts";
 import { supportsWebSearch, webSearch } from "./web-search.ts";
 
 const timeoutSeconds = 300;
@@ -24,6 +27,11 @@ const timeoutDescription = `Default and maximum timeout: ${timeoutSeconds} secon
 const Identity = defineDoc<{ botId: number; ownerId: number }>({
   kind: "higgs.identity", scope: "session", version: 1,
   initial: () => ({ botId: 0, ownerId: 0 }), checkpointWhen: () => true,
+});
+
+const Groups = defineDoc<Record<string, ConversationId>>({
+  kind: "higgs.groups", scope: "session", version: 1,
+  initial: () => ({}), checkpointWhen: () => true,
 });
 
 type Options = Pick<HarnessOptions, "models" | "onReport"> & {
@@ -62,7 +70,8 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
   registry.install({ ...createCodemodeExtension(codemode), wraps: [scriptTimeout] });
   registry.install(logging);
   // Register once; each conversation enables search according to its own model.
-  registry.install(defineExtension({ name: "higgs.web-search", tools: [webSearch] }));
+  const search = defineExtension({ name: "higgs.web-search", tools: [webSearch] });
+  registry.install(search);
   registry.install(defineExtension({
     name: "higgs.shell",
     wraps: [wrapTool(createBashTool(), bash => {
@@ -136,9 +145,11 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
   registry.install(delegation);
   const catalog = typeof models === "function" ? models() : models;
   const model = agent.model && catalog.getModel(agent.model.provider, agent.model.modelId);
+  const canSearch = model && supportsWebSearch(model);
+  const defaults = { ...agent, maxTurns: agent.maxTurns ?? 100 };
   await root.configure({
-    tools: model && supportsWebSearch(model) ? null : { remove: [webSearch] },
-    ...agent, cwd: env.cwd, maxTurns: agent.maxTurns ?? 100,
+    tools: canSearch ? null : { remove: [webSearch] },
+    ...defaults, cwd: env.cwd,
   }, ctx);
   // A crash can land between removing a job and marking its timer aborted.
   // Finish those cancellations before any scheduled work can resume.
@@ -148,29 +159,50 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
     if (record.kind === timerKind && !timers.has(record.id)) await harness.abortTask(record.id, ctx);
   }
 
+  async function groupConversation(chatId: number) {
+    // Creating a conversation is a table write, so it must precede the admission commit.
+    const id = await harness.commit(async tx => {
+      const groups = await tx.doc(Groups);
+      const id = groups[chatId] ??= (await tx.createConversation({ ownership: { kind: "ownerless" } })).id;
+      // Only public capabilities: even read-only workspace tools can access private history.
+      await configure(tx, id, {
+        ...defaults,
+        extensions: canSearch ? [logging, search] : [logging],
+        instructions: "You are Higgs. Only your owner can prompt you, but the entire Telegram group sees " +
+          "your final answer. Use Telegram's native Rich Markdown.",
+      });
+      return id;
+    }, ctx);
+    const chat = await harness.conversation(id, ctx);
+    if (!chat) throw new Error(`Missing group conversation ${id}`);
+    return chat;
+  }
+
   // Polling is sequential. Finish admission even if shutdown starts during the commit.
-  async function admit(requestId: string, message: OwnerMessage, context: Context) {
+  async function admit(
+    chat: Conversation, requestId: string, message: OwnerMessage, group: GroupReply | undefined, context: Context,
+  ) {
     while (true) {
       context.abortSignal?.throwIfAborted();
-      const result = await root.commit(async tx => {
-        // admit deduplicates the submission, but we must not create a second delivery either.
-        if (await tx.submissionByRequest(root.id, requestId)) return;
+      const result = await chat.commit(async tx => {
+        // Telegram message IDs and submission request IDs are both scoped to one chat.
+        if (await tx.submissionByRequest(chat.id, requestId)) return;
         const on = await backlog(tx);
         if (on.length) return { on };
         // Conversation abort withdraws the inbox at the mark, not when the run exits.
-        const { run } = await tx.doc(LiveDoc, root.id);
+        const { run } = await tx.doc(LiveDoc, chat.id);
         if (run && (await tx.task(run.taskId))?.abortRequested) return { on: [run.taskId] };
-        if (message.type === "new") {
+        if (message.type === "new" && !group) {
           (await tx.doc(CodemodeStoreDoc, root.id)).values = {};
           (await tx.doc(Agents)).items = [];
         }
         // Passive commands and their replies are durable without starting a model turn.
-        const submission = await root.admit(tx, message.type === "input" ? { ...message, requestId } : {
+        const submission = await chat.admit(tx, message.type === "input" ? { ...message, requestId } : {
           type: "write", requestId, entry: message.type === "new"
             ? { kind: ResetEntry.kind, head: "self" }
             : { kind: AgentStatus.kind, data: await agentStatus(tx) },
         });
-        await tx.createTask(reply, { submission }, background);
+        await tx.createTask(reply, group ? { submission, group } : { submission }, background);
         return { submission };
       }, ctx);
       if (!result?.on) return result?.submission;
@@ -188,30 +220,35 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
 
   return {
     closed: harness.closed,
-    async receive(messageId: number | string, message: OwnerMessage, signal?: AbortSignal) {
+    async receive(source: MessageSource, message: OwnerMessage, signal?: AbortSignal) {
       const context = signal ? withAbortSignal(signal, ctx) : ctx;
-      const requestId = "telegram:" + messageId;
+      const group = source.chatId === undefined ? undefined : source;
+      const chat = group ? await groupConversation(group.chatId) : root;
+      const requestId = "telegram:" + source.messageId;
       if (message.type === "new") {
         // Check before interrupting: a replay must not stop a newer conversation.
-        const fresh = await root.commit(async tx => {
-          if (await tx.submissionByRequest(root.id, requestId)) return false;
-          await interruptReplies(tx, root.id);
+        const fresh = await chat.commit(async tx => {
+          if (await tx.submissionByRequest(chat.id, requestId)) return false;
+          await interruptReplies(tx, chat.id);
           return true;
         }, context);
         if (!fresh) return;
         // Withdraw queued inputs before the reset, even when they fill the backlog.
         // Background replies and timers survive. Polling won't acknowledge until admit commits.
-        await root.abort(ctx);
-        // No new agents can start once the root is idle.
-        for (const agent of (await harness.snapshot(Agents, ctx))?.items ?? []) {
+        await chat.abort(ctx);
+        // No new agents can start once the root is idle. Groups have no subagents.
+        const agents = group ? [] : (await harness.snapshot(Agents, ctx))?.items ?? [];
+        for (const agent of agents) {
           const child = await harness.conversation(agent.id, ctx);
           if (!child) throw new Error(`Missing conversation for ${agent.name}`);
           await child.commit(tx => interruptReplies(tx, child.id), ctx);
           await child.abort(ctx);
         }
       }
-      const submission = await admit(requestId, message, context);
-      if (submission !== undefined) log("info", "Message received", { id: messageId, submission });
+      const submission = await admit(chat, requestId, message, group, context);
+      if (submission !== undefined) {
+        log("info", "Message received", { chat: group?.chatId, id: source.messageId, submission });
+      }
     },
     close: () => harness.close(ctx).finally(() => sandbox.close()),
   };

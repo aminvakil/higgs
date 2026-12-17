@@ -43,9 +43,21 @@ File and shell calls use the same local or SSH environment as direct calls.
 Scripts can also use `web-search` when available. The model must call
 `schedule`, `subagent` and `send_file` directly, outside scripts.
 
+## Telegram groups
+
+Only the account configured by `TELEGRAM_USER_ID` can prompt Higgs. In a group,
+send `/ask@YourBotName question` or reply to one of Higgs's messages. Both work
+with BotFather privacy mode enabled. Higgs also answers plain `@YourBotName`
+mentions if Telegram delivers them. Other group messages are ignored.
+
+Everyone in the group can see the final reply. Each group has its own history,
+shared across its topics. Use `/new@YourBotName` to reset only that group.
+Group conversations can use web search when supported, but not your private
+instructions, workspace, schedules or subagents. Activity drafts stay in DMs.
+
 ## Telegram activity
 
-While Higgs works on your chat message, one Telegram draft updates in place.
+While Higgs works on your private message, one Telegram draft updates in place.
 It shows the model's streamed text, tool names and arguments, recent output,
 and failures. Long inputs and outputs are shortened. The final reply replaces
 the draft; the activity isn't saved as extra chat messages. Scheduled runs
@@ -84,7 +96,7 @@ different tool list at creation, including `codemode`, `bash`, `edit` and `write
 Shell access can change files. Agents cannot use `send_file`, schedule jobs or
 spawn more agents. Scheduled runs cannot delegate.
 
-## Telegram commands
+## Private Telegram commands
 
 Send `/agents` on its own to see names, activity, models and thinking levels
 without a model request, even while Higgs is working.

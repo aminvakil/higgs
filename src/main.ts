@@ -33,7 +33,7 @@ const higgs = await openHiggs({
 const shutdown = new AbortController();
 process.once("SIGINT", () => shutdown.abort());
 process.once("SIGTERM", () => shutdown.abort());
-client.listen((id, message) => higgs.receive(id, message, shutdown.signal));
+client.listen((source, message) => higgs.receive(source, message, shutdown.signal));
 try {
   const end = await Promise.race([higgs.closed, client.poll(shutdown.signal)]);
   if (end?.kind === "failed") throw new Error("Durable storage failed", { cause: end.error });

@@ -4,7 +4,7 @@ import {
   type ConversationId, type EntryId, type Harness, type SubmissionId, type SubmissionRecord, type TaskId, type Tx,
 } from "@earendil-works/pi-durable";
 import { log } from "./logging.ts";
-import { TelegramFailure, type outgoing } from "./telegram.ts";
+import { TelegramFailure, type GroupReply, type outgoing } from "./telegram.ts";
 
 const Outbox = defineDoc<{ tail?: TaskId; interrupted?: Record<string, true> }>({
   kind: "higgs.outbox", scope: "session", version: 1,
@@ -15,7 +15,7 @@ const Reported = defineDoc<{ answers: EntryId[] }>({
   kind: "higgs.reported", scope: "conversation", history: "latest", fork: "initial", version: 1,
   initial: () => ({ answers: [] }), checkpointWhen: () => true,
 });
-type Reply = { submission: SubmissionId; agent?: string };
+type Reply = { submission: SubmissionId; agent?: string; group?: GroupReply };
 type State =
   | { phase: "settle" }
   | { phase: "send"; offset: number; retries: number };
@@ -140,7 +140,7 @@ export function delivery(harness: Harness, send: ReturnType<typeof outgoing>["se
         try {
           // Telegram rejects blank messages. Still checkpoint the skipped span.
           if (chunk.trim()) {
-            const until = await send(chunk, runtime.signal);
+            const until = await send(chunk, runtime.signal, task.input.group);
             if (until !== undefined) return runtime.sleepUntil(until, state, context);
           }
         } catch (error) {
