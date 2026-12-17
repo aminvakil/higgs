@@ -68,7 +68,8 @@ While Higgs works on your private message, one Telegram draft updates in place.
 It shows the model's streamed text, tool names and arguments, recent output,
 and failures. Long inputs and outputs are shortened. The final reply replaces
 the draft; the activity isn't saved as extra chat messages. Scheduled runs
-send only their final replies.
+send only their final replies. In groups, Telegram shows a typing indicator
+in the originating chat or topic instead of a private draft.
 
 ## Subagents
 

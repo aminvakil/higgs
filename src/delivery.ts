@@ -1,7 +1,8 @@
 import { contentText } from "@earendil-works/pi-ai";
 import {
   AssistantEntry, defineDoc, defineEntry, defineTask, InboxDoc, LiveDoc, ResetEntry,
-  type ConversationId, type EntryId, type Harness, type SubmissionId, type SubmissionRecord, type TaskId, type Tx,
+  type ConversationId, type EntryId, type Harness, type SubmissionId, type SubmissionRecord,
+  type TaskId, type TaskInspection, type Tx,
 } from "@earendil-works/pi-durable";
 import { log } from "./logging.ts";
 import { TelegramFailure, type GroupReply, type outgoing } from "./telegram.ts";
@@ -73,6 +74,34 @@ export async function answerText(tx: Tx, id: EntryId) {
   }
   const text = contentText(answer.content);
   return text.trim() ? { text, isError: false } : { text: "The model returned no final text.", isError: true };
+}
+
+// A group reply waiting on generation already carries its chat and topic, even after restart.
+export function watchGroupTyping(
+  harness: Harness, tasks: readonly TaskInspection[], start: ReturnType<typeof outgoing>["startTyping"],
+) {
+  const active = new Map<TaskId, () => void>();
+  function update(record: TaskInspection["record"]) {
+    if (record.kind !== "higgs.reply") return;
+    const { group } = record.input as Reply;
+    if (!group) return;
+    const { id, state } = record;
+    if (record.abortRequested || (state.checkpoint as State | undefined)?.phase !== "settle") {
+      active.get(id)?.();
+      active.delete(id);
+    } else if (state.status === "waiting" && !active.has(id)) {
+      active.set(id, start(group));
+    }
+  }
+  for (const { record } of tasks) update(record);
+  harness.observeCommits({
+    advance({ changes }) {
+      for (const change of changes) if (change.type === "task") update(change.value);
+    },
+    end() {
+      for (const stop of active.values()) stop();
+    },
+  });
 }
 
 export function delivery(harness: Harness, send: ReturnType<typeof outgoing>["send"]) {

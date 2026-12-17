@@ -140,6 +140,12 @@ export function telegram(token: string, owner: number) {
       // Telegram expires an idle draft after 30 seconds.
       lastDraft = { key, refreshAt: Date.now() + 20_000 };
     },
+    async typing(group: GroupReply, signal: AbortSignal) {
+      const options = { message_thread_id: group.threadId };
+      if (await bot.api.sendChatAction(group.chatId, "typing", options, signal as ApiSignal) !== true) {
+        throw new Error("Invalid Telegram sendChatAction result");
+      }
+    },
     async send(text: string, signal: AbortSignal, group?: GroupReply) {
       const chatId = group?.chatId ?? owner;
       const options = group ? {
@@ -227,19 +233,19 @@ export function outgoing(harness: Harness, client: ReturnType<typeof telegram>) 
     }
   }
 
-  // Sample the latest view, not every token. Give fast replies a chance to send without a draft.
-  function startDraft(watch: ConversationWatch, id: number) {
+  // Skip fast replies and cancel any in-flight activity before the final answer.
+  function startActivity(request: (signal: AbortSignal) => Promise<void>, interval: number) {
     const controller = new AbortController();
     let timer = setTimeout(refresh, 300);
     async function refresh() {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(3_000)]);
-      let delay = 1_000;
+      let delay = interval;
       try {
-        const until = await send(s => client.draft(id, progress(watch.value), s), signal);
+        const until = await send(request, signal);
         if (until !== undefined) delay = Math.max(delay, until - Date.now());
       } catch (error) {
         if (controller.signal.aborted) return;
-        log("warn", "Telegram draft failed", {
+        log("warn", "Telegram activity failed", {
           error: error instanceof TelegramFailure ? error.message : error instanceof Error ? error.name : undefined,
         });
         if (!signal.aborted && !(error instanceof TelegramFailure && error.transient)) return;
@@ -247,24 +253,25 @@ export function outgoing(harness: Harness, client: ReturnType<typeof telegram>) 
       }
       if (!controller.signal.aborted) timer = setTimeout(refresh, delay);
     }
-    return {
-      id,
-      stop() {
-        clearTimeout(timer);
-        controller.abort();
-      },
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
     };
   }
 
   return {
+    // Rich drafts are private-only. A group's typing action expires after five seconds.
+    startTyping: (group: GroupReply) => startActivity(s => client.typing(group, s), 4_000),
     watchProgress(watch: ConversationWatch) {
-      let draft: ReturnType<typeof startDraft> | undefined;
+      let draft: { id: number; stop: () => void } | undefined;
       function update() {
         // Generations change on each tool round; the first input stays the same.
         const id = liveState(watch.value).run?.inputs[0];
         if (id === draft?.id) return;
         draft?.stop();
-        draft = id === undefined ? undefined : startDraft(watch, id);
+        draft = id === undefined ? undefined : {
+          id, stop: startActivity(s => client.draft(id, progress(watch.value), s), 1_000),
+        };
       }
       update();
       watch.start(async () => update());

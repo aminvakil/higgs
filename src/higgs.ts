@@ -11,7 +11,7 @@ import { getOrThrow } from "@earendil-works/pi-durable/env";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools, createBashTool } from "@earendil-works/pi-durable/tools";
 import { RemoteExecutionEnv } from "@earendil-works/pi-env";
-import { AgentStatus, background, delivery, interruptReplies } from "./delivery.ts";
+import { AgentStatus, background, delivery, interruptReplies, watchGroupTyping } from "./delivery.ts";
 import type { execution } from "./execution.ts";
 import { log, logging } from "./logging.ts";
 import { backlog, checkTimers, scheduler, timerKind } from "./schedule.ts";
@@ -154,6 +154,7 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
   // Finish those cancellations before any scheduled work can resume.
   const timers = await harness.commit(checkTimers, ctx);
   const { tasks } = await harness.inspect(ctx);
+  watchGroupTyping(harness, tasks, sender.startTyping);
   for (const { record } of tasks) {
     if (record.kind === timerKind && !timers.has(record.id)) await harness.abortTask(record.id, ctx);
   }
