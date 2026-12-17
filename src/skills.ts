@@ -52,6 +52,7 @@ export function personal(home: string, toolHome: string, env: ExecutionEnv) {
     sections: [
       section("higgs", ({ conversationId, agent }) => [
         "You are Higgs, a personal assistant.",
+        "Your source code is at https://github.com/aminvakil/higgs.",
         "Use system local time by default.",
         agent.tools.some(t => t.name === "bash") && [
           "Run date -Iseconds in bash to check the current time and UTC offset.",
