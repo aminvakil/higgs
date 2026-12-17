@@ -12,6 +12,7 @@ const Outbox = defineDoc<{ tail?: TaskId; interrupted?: Record<string, true> }>(
   initial: () => ({}), checkpointWhen: () => true,
 });
 export const AgentStatus = defineEntry<string>("higgs.agent-status");
+export const noReply = "NO_REPLY";
 const Reported = defineDoc<{ answers: EntryId[] }>({
   kind: "higgs.reported", scope: "conversation", history: "latest", fork: "initial", version: 1,
   initial: () => ({ answers: [] }), checkpointWhen: () => true,
@@ -84,7 +85,7 @@ export function watchGroupTyping(
   function update(record: TaskInspection["record"]) {
     if (record.kind !== "higgs.reply") return;
     const { group } = record.input as Reply;
-    if (!group) return;
+    if (!group?.addressed) return;
     const { id, state } = record;
     if (record.abortRequested || (state.checkpoint as State | undefined)?.phase !== "settle") {
       active.get(id)?.();
@@ -151,13 +152,21 @@ export function delivery(harness: Harness, send: ReturnType<typeof outgoing>["se
         if (result.status === "queued" || result.status === "placed") {
           throw new Error(`Cannot send a reply for pending input ${result.id}`);
         }
+        let group = task.input.group;
         let text: string;
+        let isError = false;
         if (result.status === "unanswered") {
           text = "I couldn't complete that request. Reason: " + result.reason;
+          isError = true;
         } else if (result.type === "write") {
           text = result.text;
         } else {
-          text = (await harness.commit(tx => answerText(tx, result.answer), context)).text;
+          ({ text, isError } = await harness.commit(tx => answerText(tx, result.answer), context));
+          if (group && text.trim() === noReply) return runtime.commit(() => completed, context);
+        }
+        if (isError && group && !group.addressed) {
+          text = `Group ${group.chatId}, message ${group.messageId}:\n\n${text}`;
+          group = undefined;
         }
         if (task.input.agent) text = `${task.input.agent}:\n\n${text}`;
 
@@ -169,7 +178,7 @@ export function delivery(harness: Harness, send: ReturnType<typeof outgoing>["se
         try {
           // Telegram rejects blank messages. Still checkpoint the skipped span.
           if (chunk.trim()) {
-            const until = await send(chunk, runtime.signal, task.input.group);
+            const until = await send(chunk, runtime.signal, group);
             if (until !== undefined) return runtime.sleepUntil(until, state, context);
           }
         } catch (error) {

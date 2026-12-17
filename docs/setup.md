@@ -45,8 +45,14 @@ Scripts can also use `web-search` when available. The model must call
 
 ## Telegram groups
 
-In every group and supergroup, Higgs answers ordinary text messages from
-`TELEGRAM_USER_ID` without needing a mention or reply. It ignores other senders.
+In groups and supergroups, Higgs reads text from `TELEGRAM_USER_ID` and ignores
+other senders. Mention Higgs, reply to it, or use `/ask@YourBotName question`
+for a direct answer. On other messages, Higgs stays quiet unless it thinks
+you're addressing it or it has something useful to add. Each message still
+uses a model turn, even when Higgs chooses silence (`NO_REPLY`). If that turn
+fails, Higgs reports the error privately unless you addressed it directly.
+When you reply to someone else, Higgs sees that you're replying to another
+participant, but not their message or your selected quote.
 
 To let Telegram deliver ordinary messages, send `/setprivacy` to @BotFather,
 select your bot, choose **Disable**, then remove and re-add it to existing
@@ -68,8 +74,8 @@ While Higgs works on your private message, one Telegram draft updates in place.
 It shows the model's streamed text, tool names and arguments, recent output,
 and failures. Long inputs and outputs are shortened. The final reply replaces
 the draft; the activity isn't saved as extra chat messages. Scheduled runs
-send only their final replies. In groups, Telegram shows a typing indicator
-in the originating chat or topic instead of a private draft.
+send only their final replies. In groups, Higgs shows a typing indicator in
+the originating chat or topic only for mentions, replies to Higgs and `/ask`.
 
 ## Subagents
 

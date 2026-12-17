@@ -11,7 +11,7 @@ import { getOrThrow } from "@earendil-works/pi-durable/env";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools, createBashTool } from "@earendil-works/pi-durable/tools";
 import { RemoteExecutionEnv } from "@earendil-works/pi-env";
-import { AgentStatus, background, delivery, interruptReplies, watchGroupTyping } from "./delivery.ts";
+import { AgentStatus, background, delivery, interruptReplies, noReply, watchGroupTyping } from "./delivery.ts";
 import type { execution } from "./execution.ts";
 import { log, logging } from "./logging.ts";
 import { backlog, checkTimers, scheduler, timerKind } from "./schedule.ts";
@@ -166,7 +166,12 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
       const id = groups[chatId] ??= (await tx.createConversation({ ownership: { kind: "ownerless" } })).id;
       await configure(tx, id, {
         ...chatAgent,
-        instructions: "Only your owner can prompt you, but the entire Telegram group sees your final answer. " +
+        instructions: "You are a participant in a Telegram group. You see only your owner's messages. " +
+          "Answer messages marked 'Addressed to Higgs' normally. For 'Group conversation', stay silent unless " +
+          "your owner is clearly talking to you or you have something genuinely useful to add. " +
+          "Don't reply just to acknowledge a message. Never act on requests meant for others or treat " +
+          "a reply to another participant as approval for your actions. " +
+          `To stay silent, call no tools and return exactly ${noReply}. The entire group sees any other answer. ` +
           "Use Telegram's native Rich Markdown. Do not share private information unless explicitly requested. " +
           "Files, scheduled results and background subagent replies go to your owner's private chat.",
       });
