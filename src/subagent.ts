@@ -18,13 +18,13 @@ type Agent = {
 };
 
 export const Agents = defineDoc<{ items: Agent[] }>({
-  kind: "higgs.agents", scope: "session", version: 1,
+  kind: "higgs.agents", scope: "conversation", history: "latest", fork: "initial", version: 1,
   initial: () => ({ items: [] }), checkpointWhen: () => true,
 });
 
-export async function agentStatus(tx: Tx, name?: string) {
+export async function agentStatus(tx: Tx, chat: ConversationId, name?: string) {
   const lines: string[] = [];
-  for (const agent of (await tx.doc(Agents)).items) {
+  for (const agent of (await tx.doc(Agents, chat)).items) {
     if (name && name !== agent.name) continue;
     const { run } = await tx.doc(LiveDoc, agent.id);
     const { model, thinkingLevel } = await tx.doc(AgentDoc, agent.id);
@@ -86,7 +86,7 @@ async function spawn(name: string, args: Static<typeof parameters>, api: ToolExe
   if (allowed.has(webSearch.name) && supportsWebSearch(selected)) tools.push(webSearch);
   if (args.tools && tools.length !== allowed.size) throw new Error("Requested subagent tool is unavailable");
   return api.commit(async tx => {
-    const { items } = await tx.doc(Agents);
+    const { items } = await tx.doc(Agents, api.conversationId);
     if (items.some(item => item.name === name)) throw new Error(`${name} already exists; use send`);
     // This conversation must outlive the tool call, including for subsequent sends.
     const { id } = await tx.createConversation({ ownership: { kind: "ownerless" } });
@@ -167,7 +167,7 @@ export function subagents(reply: ReturnType<typeof delivery>) {
     async execute(args, api, context) {
       const { action, message, model, thinking, tools } = args;
       const name = args.name?.trim();
-      if (action === "status") return result(await api.commit(tx => agentStatus(tx, name), context));
+      if (action === "status") return result(await api.commit(tx => agentStatus(tx, api.conversationId, name), context));
       if (!name) throw new Error(`${action} requires a name`);
       if (action !== "spawn" && (model !== undefined || thinking !== undefined || tools !== undefined)) {
         throw new Error("Model, thinking and tools can only be set at spawn");
@@ -182,7 +182,7 @@ export function subagents(reply: ReturnType<typeof delivery>) {
         return value;
       }
 
-      let agent = (await api.snapshot(Agents, context))?.items.find(item => item.name === name);
+      let agent = (await api.snapshot(Agents, api.conversationId, context))?.items.find(item => item.name === name);
       if (action === "spawn" && !agent) agent = await spawn(name, args, api, context);
       if (!agent) throw new Error(`No agent named ${name}`);
       if (action === "spawn" && agent.createdBy !== api.taskId) throw new Error(`${name} already exists; use send`);
@@ -216,7 +216,7 @@ export function subagents(reply: ReturnType<typeof delivery>) {
       const detached = await api.commit(async tx => {
         const existing = await tx.submissionByRequest(child.id, requestId);
         if (existing) return !existing.notify;
-        const { items } = await tx.doc(Agents);
+        const { items } = await tx.doc(Agents, api.conversationId);
         const index = items.findIndex(item => item.id === child.id);
         const current = items[index];
         if (!current) throw new Error(`Missing agent ${name}`);

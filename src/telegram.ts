@@ -25,6 +25,7 @@ function groupMessage(ctx: Filter<Context, "message:text">): OwnerMessage | unde
     const name = command.text.toLowerCase();
     content = text.slice(command.length).trim();
     if (name === "/new" + address && !content) return { type: "new" };
+    if (name === "/agents" + address && !content) return { type: "agents" };
     if (name !== "/ask" + address || !content) return;
   } else {
     const mention = ctx.entities("mention").find(e => e.text.toLowerCase() === address);

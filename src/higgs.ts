@@ -70,8 +70,7 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
   registry.install({ ...createCodemodeExtension(codemode), wraps: [scriptTimeout] });
   registry.install(logging);
   // Register once; each conversation enables search according to its own model.
-  const search = defineExtension({ name: "higgs.web-search", tools: [webSearch] });
-  registry.install(search);
+  registry.install(defineExtension({ name: "higgs.web-search", tools: [webSearch] }));
   registry.install(defineExtension({
     name: "higgs.shell",
     wraps: [wrapTool(createBashTool(), bash => {
@@ -145,12 +144,12 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
   registry.install(delegation);
   const catalog = typeof models === "function" ? models() : models;
   const model = agent.model && catalog.getModel(agent.model.provider, agent.model.modelId);
-  const canSearch = model && supportsWebSearch(model);
-  const defaults = { ...agent, maxTurns: agent.maxTurns ?? 100 };
-  await root.configure({
-    tools: canSearch ? null : { remove: [webSearch] },
-    ...defaults, cwd: env.cwd,
-  }, ctx);
+  const chatAgent: AgentChange = {
+    extensions: null,
+    tools: model && supportsWebSearch(model) ? null : { remove: [webSearch] },
+    ...agent, cwd: env.cwd, maxTurns: agent.maxTurns ?? 100,
+  };
+  await root.configure(chatAgent, ctx);
   // A crash can land between removing a job and marking its timer aborted.
   // Finish those cancellations before any scheduled work can resume.
   const timers = await harness.commit(checkTimers, ctx);
@@ -164,12 +163,11 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
     const id = await harness.commit(async tx => {
       const groups = await tx.doc(Groups);
       const id = groups[chatId] ??= (await tx.createConversation({ ownership: { kind: "ownerless" } })).id;
-      // Only public capabilities: even read-only workspace tools can access private history.
       await configure(tx, id, {
-        ...defaults,
-        extensions: canSearch ? [logging, search] : [logging],
-        instructions: "You are Higgs. Only your owner can prompt you, but the entire Telegram group sees " +
-          "your final answer. Use Telegram's native Rich Markdown.",
+        ...chatAgent,
+        instructions: "Only your owner can prompt you, but the entire Telegram group sees your final answer. " +
+          "Use Telegram's native Rich Markdown. Do not share private information unless explicitly requested. " +
+          "Files, scheduled results and background subagent replies go to your owner's private chat.",
       });
       return id;
     }, ctx);
@@ -192,15 +190,15 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
         // Conversation abort withdraws the inbox at the mark, not when the run exits.
         const { run } = await tx.doc(LiveDoc, chat.id);
         if (run && (await tx.task(run.taskId))?.abortRequested) return { on: [run.taskId] };
-        if (message.type === "new" && !group) {
-          (await tx.doc(CodemodeStoreDoc, root.id)).values = {};
-          (await tx.doc(Agents)).items = [];
+        if (message.type === "new") {
+          (await tx.doc(CodemodeStoreDoc, chat.id)).values = {};
+          (await tx.doc(Agents, chat.id)).items = [];
         }
         // Passive commands and their replies are durable without starting a model turn.
         const submission = await chat.admit(tx, message.type === "input" ? { ...message, requestId } : {
           type: "write", requestId, entry: message.type === "new"
             ? { kind: ResetEntry.kind, head: "self" }
-            : { kind: AgentStatus.kind, data: await agentStatus(tx) },
+            : { kind: AgentStatus.kind, data: await agentStatus(tx, chat.id) },
         });
         await tx.createTask(reply, group ? { submission, group } : { submission }, background);
         return { submission };
@@ -236,8 +234,8 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
         // Withdraw queued inputs before the reset, even when they fill the backlog.
         // Background replies and timers survive. Polling won't acknowledge until admit commits.
         await chat.abort(ctx);
-        // No new agents can start once the root is idle. Groups have no subagents.
-        const agents = group ? [] : (await harness.snapshot(Agents, ctx))?.items ?? [];
+        // No new agents can start once this chat is idle.
+        const agents = (await harness.snapshot(Agents, chat.id, ctx))?.items ?? [];
         for (const agent of agents) {
           const child = await harness.conversation(agent.id, ctx);
           if (!child) throw new Error(`Missing conversation for ${agent.name}`);

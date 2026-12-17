@@ -53,10 +53,14 @@ select your bot, choose **Disable**, then remove and re-add it to existing
 groups. With privacy mode enabled, use `/ask@YourBotName question` or reply to
 one of Higgs's messages.
 
-Everyone in the group can see the final reply. Each group has its own history,
-shared across its topics. Use `/new@YourBotName` to reset only that group.
-Group conversations can use web search when supported, but not your private
-instructions, workspace, schedules or subagents. Activity drafts stay in DMs.
+Everyone in the group can see the final reply. Higgs uses the same `AGENTS.md`,
+skills, tools, workspace and schedules as in your private chat. Shell access
+includes private chat history. Files, scheduled results and background subagent
+replies go to your private chat, not the group.
+
+Each group has its own conversation, subagents and codemode store, shared
+across its topics. Use `/agents@YourBotName` to list that group's subagents
+and `/new@YourBotName` to reset only that group.
 
 ## Telegram activity
 
