@@ -1,6 +1,6 @@
 ---
 name: web-browser
-description: Use headless Chromium to read JavaScript-rendered pages, interact with sites, inspect the console and network, or take screenshots. For quick research prefer web-search when available.
+description: Use headless Chromium to read URLs supplied by the user, interact with websites, inspect the console and network, or take screenshots. Prefer web-search for discovering sources and researching topics.
 ---
 
 Run these Node.js scripts from the workspace. Each start opens a separate
