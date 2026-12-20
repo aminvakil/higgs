@@ -45,7 +45,7 @@ Scripts can also use `web-search` when available. The model must call
 
 ## Telegram uploads
 
-Send Higgs a photo or a file as a document, with or without a caption. For
+Send Higgs a photo, video or document, with or without a caption. For
 example, caption a screenshot “What went wrong?” or send a CSV and ask about
 it in the next message. Each attachment is a separate message, even in albums.
 
@@ -53,12 +53,12 @@ Higgs saves the largest photo Telegram provides. To preserve the original,
 send it as a file. The Telegram Bot API download limit is 20 MB per file.
 Uploads stay in per-message directories under `workspace/uploads/` across
 restarts and `/new`. The model receives the caption and workspace path. It
-can read text and, with a vision model, inspect images. Other formats may
-require additional tools.
+can read text and, with a vision model, inspect images. The Docker sandbox
+includes `ffmpeg` so Higgs can extract frames or audio from videos.
 
 ## Telegram groups
 
-In groups and supergroups, Higgs reads text, photos and documents from
+In groups and supergroups, Higgs reads text, photos, videos and documents from
 `TELEGRAM_USER_ID` and ignores other senders. For a direct answer, mention
 Higgs, reply to it, or use `/ask@YourBotName question`. This also works in
 captions. On other messages, Higgs stays quiet unless it thinks

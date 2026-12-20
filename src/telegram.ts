@@ -1,6 +1,6 @@
 import { basename, sep } from "node:path";
 import { Bot, BotError, GrammyError, HttpError, InputFile, type Context, type Filter } from "grammy";
-import type { Document, Message, PhotoSize } from "grammy/types";
+import type { Document, Message, PhotoSize, Video } from "grammy/types";
 import { awaitWithContext, BACKGROUND_CONTEXT as ctx, withAbortSignal } from "@earendil-works/chord/context";
 import { defineDoc, defineTool, type ConversationWatch, type Harness } from "@earendil-works/pi-durable";
 import { getOrThrow, type ExecutionEnv } from "@earendil-works/pi-durable/env";
@@ -8,15 +8,22 @@ import { obj, str } from "@earendil-works/pi-schema";
 import { log } from "./logging.ts";
 import { liveState, progress } from "./progress.ts";
 
-export type Upload = { type: "upload"; content: string; file: Document | PhotoSize };
+export type Upload = { type: "upload"; content: string } & (
+  | { kind: "document"; file: Document }
+  | { kind: "video"; file: Video }
+  | { kind: "photo"; file: PhotoSize }
+);
 export type OwnerMessage = { type: "input"; content: string } | { type: "new" | "agents" } | Upload;
 
 export type GroupReply = { chatId: number; messageId: number; threadId?: number; addressed: boolean };
 export type MessageSource = GroupReply | { chatId?: never; messageId: number | string };
 
-function input(message: Message, content: string): OwnerMessage {
-  const file = message.document ?? message.photo?.reduce((a, b) => a.width * a.height >= b.width * b.height ? a : b);
-  return file ? { type: "upload", content, file } : { type: "input", content };
+function input({ document, video, photo }: Message, content: string): OwnerMessage {
+  if (document) return { type: "upload", content, kind: "document", file: document };
+  if (video) return { type: "upload", content, kind: "video", file: video };
+  if (!photo) return { type: "input", content };
+  const file = photo.reduce((a, b) => a.width * a.height >= b.width * b.height ? a : b);
+  return { type: "upload", content, kind: "photo", file };
 }
 
 function groupMessage(ctx: Filter<Context, "message">): { message: OwnerMessage; addressed: boolean } | undefined {
@@ -76,7 +83,7 @@ export function telegram(token: string, owner: number) {
   return {
     bot, owner,
     listen(receive: (source: MessageSource, message: OwnerMessage) => Promise<void>) {
-      bot.on(["message:text", "message:photo", "message:document"], async ctx => {
+      bot.on(["message:text", "message:photo", "message:video", "message:document"], async ctx => {
         const { chat, from, sender_chat, message_id, text } = ctx.message;
         if (from?.id !== owner || from.is_bot || sender_chat) return;
         if (!Number.isSafeInteger(message_id) || message_id < 0) throw new Error("Invalid Telegram message ID");
