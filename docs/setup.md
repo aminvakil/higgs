@@ -43,11 +43,25 @@ File and shell calls use the same local or SSH environment as direct calls.
 Scripts can also use `web-search` when available. The model must call
 `schedule`, `subagent` and `send_file` directly, outside scripts.
 
+## Telegram uploads
+
+Send Higgs a photo or a file as a document, with or without a caption. For
+example, caption a screenshot “What went wrong?” or send a CSV and ask about
+it in the next message. Each attachment is a separate message, even in albums.
+
+Higgs saves the largest photo Telegram provides. To preserve the original,
+send it as a file. The Telegram Bot API download limit is 20 MB per file.
+Uploads stay in per-message directories under `workspace/uploads/` across
+restarts and `/new`. The model receives the caption and workspace path. It
+can read text and, with a vision model, inspect images. Other formats may
+require additional tools.
+
 ## Telegram groups
 
-In groups and supergroups, Higgs reads text from `TELEGRAM_USER_ID` and ignores
-other senders. Mention Higgs, reply to it, or use `/ask@YourBotName question`
-for a direct answer. On other messages, Higgs stays quiet unless it thinks
+In groups and supergroups, Higgs reads text, photos and documents from
+`TELEGRAM_USER_ID` and ignores other senders. For a direct answer, mention
+Higgs, reply to it, or use `/ask@YourBotName question`. This also works in
+captions. On other messages, Higgs stays quiet unless it thinks
 you're addressing it or it has something useful to add. Each message still
 uses a model turn, even when Higgs chooses silence (`NO_REPLY`). If that turn
 fails, Higgs reports the error privately unless you addressed it directly.

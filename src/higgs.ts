@@ -8,18 +8,18 @@ import {
 } from "@earendil-works/pi-durable";
 import { CodemodeStoreDoc, createCodemodeExtension, createCodemodeTool } from "@earendil-works/pi-durable/codemode";
 import { getOrThrow } from "@earendil-works/pi-durable/env";
+import { createNodePiImages } from "@earendil-works/pi-durable/images/pi-images/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { CodingTools, createBashTool } from "@earendil-works/pi-durable/tools";
+import { createBashTool, createCodingTools } from "@earendil-works/pi-durable/tools";
 import { RemoteExecutionEnv } from "@earendil-works/pi-env";
-import { AgentStatus, background, delivery, interruptReplies, noReply, watchGroupTyping } from "./delivery.ts";
+import { AgentStatus, background, delivery, interruptReplies, noReply, UploadError, watchGroupTyping } from "./delivery.ts";
 import type { execution } from "./execution.ts";
 import { log, logging } from "./logging.ts";
 import { backlog, checkTimers, scheduler, timerKind } from "./schedule.ts";
 import { personal } from "./skills.ts";
 import { Agents, agentStatus, subagents } from "./subagent.ts";
-import {
-  fileTool, outgoing, type GroupReply, type MessageSource, type OwnerMessage, type telegram,
-} from "./telegram.ts";
+import { fileTool, outgoing, type MessageSource, type OwnerMessage, type telegram } from "./telegram.ts";
+import { saveUpload } from "./uploads.ts";
 import { supportsWebSearch, webSearch } from "./web-search.ts";
 
 const timeoutSeconds = 300;
@@ -66,7 +66,7 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
     },
   }));
   const registry = createRegistry();
-  registry.install(CodingTools);
+  registry.install(createCodingTools({ images: await createNodePiImages() }));
   registry.install({ ...createCodemodeExtension(codemode), wraps: [scriptTimeout] });
   registry.install(logging);
   // Register once; each conversation enables search according to its own model.
@@ -184,8 +184,11 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
 
   // Polling is sequential. Finish admission even if shutdown starts during the commit.
   async function admit(
-    chat: Conversation, requestId: string, message: OwnerMessage, group: GroupReply | undefined, context: Context,
+    chat: Conversation, requestId: string, incoming: OwnerMessage, source: MessageSource, context: Context,
   ) {
+    const group = source.chatId === undefined ? undefined : source;
+    const message = incoming.type === "upload"
+      ? await saveUpload(telegram.bot, env, source, incoming, context.abortSignal) : incoming;
     while (true) {
       context.abortSignal?.throwIfAborted();
       const result = await chat.commit(async tx => {
@@ -200,10 +203,11 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
           (await tx.doc(CodemodeStoreDoc, chat.id)).values = {};
           (await tx.doc(Agents, chat.id)).items = [];
         }
-        // Passive commands and their replies are durable without starting a model turn.
+        // Passive commands and rejected uploads are durable without starting a model turn.
         const submission = await chat.admit(tx, message.type === "input" ? { ...message, requestId } : {
           type: "write", requestId, entry: message.type === "new"
             ? { kind: ResetEntry.kind, head: "self" }
+            : message.type === "upload-error" ? { kind: UploadError.kind, data: message }
             : { kind: AgentStatus.kind, data: await agentStatus(tx, chat.id) },
         });
         await tx.createTask(reply, group ? { submission, group } : { submission }, background);
@@ -226,17 +230,18 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
     closed: harness.closed,
     async receive(source: MessageSource, message: OwnerMessage, signal?: AbortSignal) {
       const context = signal ? withAbortSignal(signal, ctx) : ctx;
-      const group = source.chatId === undefined ? undefined : source;
-      const chat = group ? await groupConversation(group.chatId) : root;
+      const chat = source.chatId === undefined ? root : await groupConversation(source.chatId);
       const requestId = "telegram:" + source.messageId;
-      if (message.type === "new") {
-        // Check before interrupting: a replay must not stop a newer conversation.
+      if (message.type === "new" || message.type === "upload") {
+        // A replay must not interrupt a newer conversation or overwrite an edited upload.
         const fresh = await chat.commit(async tx => {
           if (await tx.submissionByRequest(chat.id, requestId)) return false;
-          await interruptReplies(tx, chat.id);
+          if (message.type === "new") await interruptReplies(tx, chat.id);
           return true;
         }, context);
         if (!fresh) return;
+      }
+      if (message.type === "new") {
         // Withdraw queued inputs before the reset, even when they fill the backlog.
         // Background replies and timers survive. Polling won't acknowledge until admit commits.
         await chat.abort(ctx);
@@ -249,9 +254,9 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
           await child.abort(ctx);
         }
       }
-      const submission = await admit(chat, requestId, message, group, context);
+      const submission = await admit(chat, requestId, message, source, context);
       if (submission !== undefined) {
-        log("info", "Message received", { chat: group?.chatId, id: source.messageId, submission });
+        log("info", "Message received", { chat: source.chatId, id: source.messageId, submission });
       }
     },
     close: () => harness.close(ctx).finally(() => sandbox.close()),

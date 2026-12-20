@@ -12,6 +12,7 @@ const Outbox = defineDoc<{ tail?: TaskId; interrupted?: Record<string, true> }>(
   initial: () => ({}), checkpointWhen: () => true,
 });
 export const AgentStatus = defineEntry<string>("higgs.agent-status");
+export const UploadError = defineEntry<{ content: string; error: string }>("higgs.upload-error");
 export const noReply = "NO_REPLY";
 const Reported = defineDoc<{ answers: EntryId[] }>({
   kind: "higgs.reported", scope: "conversation", history: "latest", fork: "initial", version: 1,
@@ -51,8 +52,9 @@ async function replySource(tx: Tx, id: SubmissionId) {
   if (result?.type === "input") return result;
   if (result?.type === "write" && result.status === "done") {
     const entry = await tx.entry(result.entry);
-    if (ResetEntry.is(entry)) return { ...result, text: "Started a new conversation." };
-    if (AgentStatus.is(entry)) return { ...result, text: entry.data };
+    if (ResetEntry.is(entry)) return { ...result, text: "Started a new conversation.", isError: false };
+    if (AgentStatus.is(entry)) return { ...result, text: entry.data, isError: false };
+    if (UploadError.is(entry)) return { ...result, text: entry.data.error, isError: true };
   }
   throw new Error("Missing reply input or completed command");
 }
@@ -159,7 +161,7 @@ export function delivery(harness: Harness, send: ReturnType<typeof outgoing>["se
           text = "I couldn't complete that request. Reason: " + result.reason;
           isError = true;
         } else if (result.type === "write") {
-          text = result.text;
+          ({ text, isError } = result);
         } else {
           ({ text, isError } = await harness.commit(tx => answerText(tx, result.answer), context));
           if (group && text.trim() === noReply) return runtime.commit(() => completed, context);

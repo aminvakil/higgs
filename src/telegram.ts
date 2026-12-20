@@ -1,6 +1,6 @@
 import { basename, sep } from "node:path";
 import { Bot, BotError, GrammyError, HttpError, InputFile, type Context, type Filter } from "grammy";
-import type { Message } from "grammy/types";
+import type { Document, Message, PhotoSize } from "grammy/types";
 import { awaitWithContext, BACKGROUND_CONTEXT as ctx, withAbortSignal } from "@earendil-works/chord/context";
 import { defineDoc, defineTool, type ConversationWatch, type Harness } from "@earendil-works/pi-durable";
 import { getOrThrow, type ExecutionEnv } from "@earendil-works/pi-durable/env";
@@ -8,13 +8,20 @@ import { obj, str } from "@earendil-works/pi-schema";
 import { log } from "./logging.ts";
 import { liveState, progress } from "./progress.ts";
 
-export type OwnerMessage = { type: "input"; content: string } | { type: "new" | "agents" };
+export type Upload = { type: "upload"; content: string; file: Document | PhotoSize };
+export type OwnerMessage = { type: "input"; content: string } | { type: "new" | "agents" } | Upload;
 
 export type GroupReply = { chatId: number; messageId: number; threadId?: number; addressed: boolean };
 export type MessageSource = GroupReply | { chatId?: never; messageId: number | string };
 
-function groupMessage(ctx: Filter<Context, "message:text">): { message: OwnerMessage; addressed: boolean } | undefined {
-  const { text, reply_to_message: reply, quote } = ctx.message;
+function input(message: Message, content: string): OwnerMessage {
+  const file = message.document ?? message.photo?.reduce((a, b) => a.width * a.height >= b.width * b.height ? a : b);
+  return file ? { type: "upload", content, file } : { type: "input", content };
+}
+
+function groupMessage(ctx: Filter<Context, "message">): { message: OwnerMessage; addressed: boolean } | undefined {
+  const { reply_to_message: reply, quote } = ctx.message;
+  const text = ctx.message.text ?? ctx.message.caption ?? "";
   const replyingToHiggs = reply?.from?.id === ctx.me.id;
   const address = ctx.me.username && "@" + ctx.me.username.toLowerCase();
   let content = text;
@@ -25,9 +32,12 @@ function groupMessage(ctx: Filter<Context, "message:text">): { message: OwnerMes
     if (!address) return;
     const name = command.text.toLowerCase();
     content = text.slice(command.length).trim();
-    if (name === "/new" + address && !content) return { message: { type: "new" }, addressed: true };
-    if (name === "/agents" + address && !content) return { message: { type: "agents" }, addressed: true };
-    if (name !== "/ask" + address || !content) return;
+    if (ctx.message.text && !content) {
+      if (name === "/new" + address) return { message: { type: "new" }, addressed: true };
+      if (name === "/agents" + address) return { message: { type: "agents" }, addressed: true };
+      return;
+    }
+    if (name !== "/ask" + address) return;
   } else if (mention?.offset === 0) {
     content = text.slice(mention.length).trimStart() || text;
   }
@@ -44,7 +54,7 @@ function groupMessage(ctx: Filter<Context, "message:text">): { message: OwnerMes
   }
   const addressed = !!(command || mention || replyingToHiggs);
   const audience = addressed ? "Addressed to Higgs" : "Group conversation";
-  return { message: { type: "input", content: `${audience}:\n${content}` }, addressed };
+  return { message: input(ctx.message, `${audience}:\n${content}`), addressed };
 }
 
 export function telegram(token: string, owner: number) {
@@ -66,7 +76,7 @@ export function telegram(token: string, owner: number) {
   return {
     bot, owner,
     listen(receive: (source: MessageSource, message: OwnerMessage) => Promise<void>) {
-      bot.on("message:text", async ctx => {
+      bot.on(["message:text", "message:photo", "message:document"], async ctx => {
         const { chat, from, sender_chat, message_id, text } = ctx.message;
         if (from?.id !== owner || from.is_bot || sender_chat) return;
         if (!Number.isSafeInteger(message_id) || message_id < 0) throw new Error("Invalid Telegram message ID");
@@ -84,9 +94,9 @@ export function telegram(token: string, owner: number) {
         if (chat.type !== "private" || chat.id !== owner) return;
         // Ephemeral messages all have message_id 0. Redeliveries keep their update ID.
         const source = { messageId: message_id === 0 ? "update:" + ctx.update.update_id : message_id };
-        if (ctx.hasCommand("new") && !ctx.match) return receive(source, { type: "new" });
-        if (ctx.hasCommand("agents") && !ctx.match) return receive(source, { type: "agents" });
-        await receive(source, { type: "input", content: text });
+        if (text && ctx.hasCommand("new") && !ctx.match) return receive(source, { type: "new" });
+        if (text && ctx.hasCommand("agents") && !ctx.match) return receive(source, { type: "agents" });
+        await receive(source, input(ctx.message, text ?? ctx.message.caption ?? ""));
       });
     },
     async poll(signal: AbortSignal) {
