@@ -314,7 +314,7 @@ export function fileTool(env: ExecutionEnv, send: ReturnType<typeof outgoing>["s
   return defineTool({
     name: "send_file",
     callers: ["model"],
-    description: "Send a requested file from the workspace to the owner as a Telegram document.",
+    description: "Send a requested file from the workspace to the owner as a Telegram document (up to 50 MB).",
     parameters: obj({ path: str() }),
     async execute({ path }, _, context) {
       const file = getOrThrow(await env.canonicalPath(path, context));
@@ -330,6 +330,9 @@ export function fileTool(env: ExecutionEnv, send: ReturnType<typeof outgoing>["s
         }
       }
       try {
+        if (getOrThrow(await reader.info(context)).size > 50 * 1024 * 1024) {
+          throw new Error("Telegram bots can send files up to 50 MB.");
+        }
         const until = await send(new InputFile(contents(), basename(file)), context.abortSignal);
         if (until !== undefined) return { kind: "sleep", until };
         return { output: [{ type: "text", text: "Sent." }] };

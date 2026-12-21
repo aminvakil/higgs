@@ -50,7 +50,8 @@ example, caption a screenshot “What went wrong?” or send a CSV and ask about
 it in the next message. Each attachment is a separate message, even in albums.
 
 Higgs saves the largest photo Telegram provides. To preserve the original,
-send it as a file. The Telegram Bot API download limit is 20 MB per file.
+send it as a file. The Telegram Bot API lets Higgs download files up to 20 MB
+and send files up to 50 MB.
 Uploads stay in per-message directories under `workspace/uploads/` across
 restarts and `/new`. The model receives the caption and workspace path. It
 can read text and, with a vision model, inspect images. The Docker sandbox
