@@ -84,6 +84,10 @@ and `/new@YourBotName` to reset only that group.
 
 ## Telegram activity
 
+In private chats, reply to a message from Higgs or yourself to refer back to
+it. Higgs sees your selected quote or, if you didn't select one, the earlier
+message's text, rich content or caption.
+
 While Higgs works on your private message, one Telegram draft updates in place.
 It shows the model's streamed text, tool names and arguments, recent output,
 and failures. Long inputs and outputs are shortened. The final reply replaces
