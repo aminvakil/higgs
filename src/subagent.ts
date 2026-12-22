@@ -5,7 +5,7 @@ import {
   type ConversationId, type SubmissionId, type TaskId, type ToolExecutionApi, type Tx,
 } from "@earendil-works/pi-durable";
 import { arr, bool, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
-import { answerText, background, completed, interruptReplies, pendingRun, type delivery } from "./delivery.ts";
+import { answerText, background, completed, interruptReplies, pendingRun, wasAborted, type delivery } from "./delivery.ts";
 import { backlog } from "./schedule.ts";
 import { supportsWebSearch, webSearch } from "./web-search.ts";
 
@@ -204,11 +204,7 @@ export function subagents(reply: ReturnType<typeof delivery>) {
         const pending = await api.commit(tx => interruptReplies(tx, child.id), context);
         if (!pending.length) return result(`${name} is idle. Nothing was cancelled.`);
         await child.abort(context);
-        // An answer can settle between the snapshot and the abort mark.
-        const cancelled = await api.commit(async tx => {
-          for (const id of pending) if ((await tx.submission(id))?.reason === "aborted") return true;
-          return false;
-        }, context);
+        const cancelled = await api.commit(tx => wasAborted(tx, pending), context);
         return result(cancelled ? `Stopped ${name}.` : `${name} finished before cancellation.`);
       }
 

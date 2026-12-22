@@ -13,7 +13,7 @@ export type Upload = { type: "upload"; content: string } & (
   | { kind: "video"; file: Video }
   | { kind: "photo"; file: PhotoSize }
 );
-export type OwnerMessage = { type: "input"; content: string } | { type: "new" | "agents" } | Upload;
+export type OwnerMessage = { type: "input"; content: string } | { type: "new" | "stop" | "agents" } | Upload;
 
 export type GroupReply = { chatId: number; messageId: number; threadId?: number; addressed: boolean };
 export type MessageSource = GroupReply | { chatId?: never; messageId: number | string };
@@ -50,6 +50,7 @@ function groupMessage(ctx: Filter<Context, "message">): { message: OwnerMessage;
     content = text.slice(command.length).trim();
     if (ctx.message.text && !content) {
       if (name === "/new" + address) return { message: { type: "new" }, addressed: true };
+      if (name === "/stop" + address) return { message: { type: "stop" }, addressed: true };
       if (name === "/agents" + address) return { message: { type: "agents" }, addressed: true };
       return;
     }
@@ -105,6 +106,7 @@ export function telegram(token: string, owner: number) {
         // Ephemeral messages all have message_id 0. Redeliveries keep their update ID.
         const source = { messageId: message_id === 0 ? "update:" + ctx.update.update_id : message_id };
         if (text && ctx.hasCommand("new") && !ctx.match) return receive(source, { type: "new" });
+        if (text && ctx.hasCommand("stop") && !ctx.match) return receive(source, { type: "stop" });
         if (text && ctx.hasCommand("agents") && !ctx.match) return receive(source, { type: "agents" });
         const { reply_to_message: reply, quote, caption } = ctx.message;
         let content = text ?? caption ?? "";
@@ -124,6 +126,7 @@ export function telegram(token: string, owner: number) {
         const registered = await bot.api.setMyCommands(
           [
             { command: "new", description: "Start a new chat" },
+            { command: "stop", description: "Stop work without resetting this chat" },
             { command: "agents", description: "Show subagents in this chat" },
           ],
           { scope: { type: "all_private_chats" } }, deadline(15_000),

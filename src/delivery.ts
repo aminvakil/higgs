@@ -1,8 +1,8 @@
 import { contentText } from "@earendil-works/pi-ai";
 import {
   AssistantEntry, defineDoc, defineEntry, defineTask, InboxDoc, LiveDoc, ResetEntry,
-  type ConversationId, type EntryId, type Harness, type SubmissionId, type SubmissionRecord,
-  type TaskId, type TaskInspection, type Tx,
+  type Conversation, type ConversationId, type EntryDraft, type EntryId, type Harness, type SubmissionId,
+  type SubmissionRecord, type TaskId, type TaskInspection, type Tx,
 } from "@earendil-works/pi-durable";
 import { log } from "./logging.ts";
 import { TelegramFailure, type GroupReply, type outgoing } from "./telegram.ts";
@@ -11,6 +11,12 @@ const Outbox = defineDoc<{ tail?: TaskId; interrupted?: Record<string, true> }>(
   kind: "higgs.outbox", scope: "session", version: 1,
   initial: () => ({}), checkpointWhen: () => true,
 });
+type StopTarget = { conversation: ConversationId; inputs: SubmissionId[] };
+const PendingStops = defineDoc<Record<string, StopTarget[]>>({
+  kind: "higgs.pending-stops", scope: "conversation", history: "latest", fork: "initial", version: 1,
+  initial: () => ({}), checkpointWhen: () => true,
+});
+const Stop = defineEntry<boolean>("higgs.stop");
 export const AgentStatus = defineEntry<string>("higgs.agent-status");
 export const UploadError = defineEntry<{ content: string; error: string }>("higgs.upload-error");
 export const noReply = "NO_REPLY";
@@ -28,10 +34,23 @@ export const background = { ownership: { kind: "conversation" }, background: tru
 
 // Only an intentional stop or reset suppresses an aborted reply. Foreground
 // subagent submissions notify their tool and have no Telegram reply task.
-export async function interruptReplies(tx: Tx, conversation: ConversationId) {
+export async function interruptReplies(
+  tx: Tx, conversation: ConversationId, stop?: { chat: ConversationId; requestId: string },
+) {
   const { run } = await tx.doc(LiveDoc, conversation);
   const { items } = await tx.doc(InboxDoc, conversation);
   const ids = [...(run?.inputs ?? []), ...items.filter(item => item.mode !== "write").map(item => item.id)];
+  if (stop) {
+    // An abort and its Telegram admission are separate commits. Keep the original
+    // targets even after their reply tasks have consumed the interruption flags.
+    const requests = await tx.doc(PendingStops, stop.chat);
+    requests[stop.requestId] ??= [];
+    const targets = requests[stop.requestId];
+    const saved = targets.find(target => target.conversation === conversation);
+    // Retrying abort is safe only while all live inputs are original targets.
+    if (saved) return ids.every(id => saved.inputs.includes(id)) ? ids : [];
+    targets.push({ conversation, inputs: ids });
+  }
   if (!ids.length) return ids;
   const outbox = await tx.doc(Outbox);
   outbox.interrupted ??= {};
@@ -39,6 +58,39 @@ export async function interruptReplies(tx: Tx, conversation: ConversationId) {
     if (!(await tx.submission(id))?.notify) outbox.interrupted[id] = true;
   }
   return ids;
+}
+
+// A request can finish between the snapshot and the abort mark.
+export async function wasAborted(tx: Tx, pending: SubmissionId[]) {
+  for (const id of pending) {
+    const input = await tx.submission(id);
+    if (!input) throw new Error(`Missing cancellation target ${id}`);
+    if (input.reason === "aborted") return true;
+  }
+  return false;
+}
+
+export async function admitStop(tx: Tx, chat: Conversation, requestId: string) {
+  const requests = await tx.doc(PendingStops, chat.id);
+  const targets = requests[requestId];
+  if (!targets) throw new Error(`Missing cancellation targets for ${requestId}`);
+  const stopped: ConversationId[] = [];
+  for (const { conversation, inputs } of targets) {
+    if (await wasAborted(tx, inputs)) stopped.push(conversation);
+  }
+  delete requests[requestId];
+  // Admission must precede other table writes. Commit all markers with the command.
+  const entry = stopEntry(stopped.length > 0);
+  const submission = await chat.admit(tx, { type: "write", requestId, entry });
+  for (const id of stopped) if (id !== chat.id) await tx.appendEntry(id, entry);
+  return submission;
+}
+
+function stopEntry(cancelled: boolean): EntryDraft {
+  if (!cancelled) return { kind: Stop.kind, data: false };
+  // Aborted assistant messages are omitted from context, but the original request remains.
+  const content = "[/stop: The owner cancelled pending work in this chat. Do not resume it unless asked.]";
+  return { kind: Stop.kind, data: true, model: [{ role: "user", content, timestamp: Date.now() }] };
 }
 
 export async function pendingRun(tx: Tx, input: SubmissionRecord) {
@@ -53,6 +105,7 @@ async function replySource(tx: Tx, id: SubmissionId) {
   if (result?.type === "write" && result.status === "done") {
     const entry = await tx.entry(result.entry);
     if (ResetEntry.is(entry)) return { ...result, text: "Started a new conversation.", isError: false };
+    if (Stop.is(entry)) return { ...result, text: entry.data ? "Stopped." : "Nothing to stop.", isError: false };
     if (AgentStatus.is(entry)) return { ...result, text: entry.data, isError: false };
     if (UploadError.is(entry)) return { ...result, text: entry.data.error, isError: true };
   }

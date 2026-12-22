@@ -80,8 +80,9 @@ includes private chat history. Files, scheduled results and background subagent
 replies go to your private chat, not the group.
 
 Each group has its own conversation, subagents and codemode store, shared
-across its topics. Use `/agents@YourBotName` to list that group's subagents
-and `/new@YourBotName` to reset only that group.
+across its topics. Use `/agents@YourBotName` to list that group's subagents,
+`/stop@YourBotName` to stop work without resetting the group, or
+`/new@YourBotName` to reset only that group.
 
 ## Telegram activity
 
@@ -134,10 +135,15 @@ spawn more agents. Scheduled runs cannot delegate.
 Send `/agents` on its own to see names, activity, models and thinking levels
 without a model request, even while Higgs is working.
 
-Send `/new` on its own to stop the current request and subagents, cancel queued
-requests, and start with an empty chat context, agent list and codemode store.
-Earlier messages stay in SQLite. Scheduled jobs, completed replies awaiting
-delivery, workspace files, and preferences are preserved.
+Send `/stop` on its own to cancel active and queued requests in this chat,
+including work delegated to subagents. Higgs keeps the chat context, agent
+list and codemode store.
+
+Send `/new` on its own to stop the same work and start with an empty chat
+context, agent list and codemode store. Earlier messages stay in SQLite.
+
+Both commands preserve scheduled jobs, completed replies awaiting delivery,
+workspace files and preferences.
 
 ## Logging
 

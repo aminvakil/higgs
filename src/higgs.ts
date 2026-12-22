@@ -12,7 +12,9 @@ import { createNodePiImages } from "@earendil-works/pi-durable/images/pi-images/
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { createBashTool, createCodingTools } from "@earendil-works/pi-durable/tools";
 import { RemoteExecutionEnv } from "@earendil-works/pi-env";
-import { AgentStatus, background, delivery, interruptReplies, noReply, UploadError, watchGroupTyping } from "./delivery.ts";
+import {
+  admitStop, AgentStatus, background, delivery, interruptReplies, noReply, UploadError, watchGroupTyping,
+} from "./delivery.ts";
 import type { execution } from "./execution.ts";
 import { log, logging } from "./logging.ts";
 import { backlog, checkTimers, scheduler, timerKind } from "./schedule.ts";
@@ -204,12 +206,14 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
           (await tx.doc(Agents, chat.id)).items = [];
         }
         // Passive commands and rejected uploads are durable without starting a model turn.
-        const submission = await chat.admit(tx, message.type === "input" ? { ...message, requestId } : {
-          type: "write", requestId, entry: message.type === "new"
-            ? { kind: ResetEntry.kind, head: "self" }
-            : message.type === "upload-error" ? { kind: UploadError.kind, data: message }
-            : { kind: AgentStatus.kind, data: await agentStatus(tx, chat.id) },
-        });
+        const submission = message.type === "stop"
+          ? await admitStop(tx, chat, requestId)
+          : await chat.admit(tx, message.type === "input" ? { ...message, requestId } : {
+            type: "write", requestId, entry: message.type === "new"
+              ? { kind: ResetEntry.kind, head: "self" }
+              : message.type === "upload-error" ? { kind: UploadError.kind, data: message }
+              : { kind: AgentStatus.kind, data: await agentStatus(tx, chat.id) },
+          });
         await tx.createTask(reply, group ? { submission, group } : { submission }, background);
         return { submission };
       }, ctx);
@@ -232,26 +236,27 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
       const context = signal ? withAbortSignal(signal, ctx) : ctx;
       const chat = source.chatId === undefined ? root : await groupConversation(source.chatId);
       const requestId = "telegram:" + source.messageId;
-      if (message.type === "new" || message.type === "upload") {
-        // A replay must not interrupt a newer conversation or overwrite an edited upload.
-        const fresh = await chat.commit(async tx => {
-          if (await tx.submissionByRequest(chat.id, requestId)) return false;
-          if (message.type === "new") await interruptReplies(tx, chat.id);
-          return true;
+      const reset = message.type === "new";
+      const stop = message.type === "stop" ? { chat: chat.id, requestId } : undefined;
+      if (reset || stop || message.type === "upload") {
+        // A replay must not interrupt newer work or overwrite an edited upload.
+        const pending = await chat.commit(async tx => {
+          if (await tx.submissionByRequest(chat.id, requestId)) return;
+          return message.type === "upload" ? [] : interruptReplies(tx, chat.id, stop);
         }, context);
-        if (!fresh) return;
-      }
-      if (message.type === "new") {
-        // Withdraw queued inputs before the reset, even when they fill the backlog.
+        if (!pending) return;
+        // Withdraw queued inputs before admission, even when they fill the backlog.
         // Background replies and timers survive. Polling won't acknowledge until admit commits.
-        await chat.abort(ctx);
+        if (reset || pending.length) await chat.abort(ctx);
+      }
+      if (reset || stop) {
         // No new agents can start once this chat is idle.
         const agents = (await harness.snapshot(Agents, chat.id, ctx))?.items ?? [];
         for (const agent of agents) {
           const child = await harness.conversation(agent.id, ctx);
           if (!child) throw new Error(`Missing conversation for ${agent.name}`);
-          await child.commit(tx => interruptReplies(tx, child.id), ctx);
-          await child.abort(ctx);
+          const inputs = await child.commit(tx => interruptReplies(tx, child.id, stop), ctx);
+          if (reset || inputs.length) await child.abort(ctx);
         }
       }
       const submission = await admit(chat, requestId, message, source, context);
