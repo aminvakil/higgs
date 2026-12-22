@@ -13,7 +13,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { createBashTool, createCodingTools } from "@earendil-works/pi-durable/tools";
 import { RemoteExecutionEnv } from "@earendil-works/pi-env";
 import {
-  admitStop, AgentStatus, background, delivery, interruptReplies, noReply, UploadError, watchGroupTyping,
+  admitStop, AgentStatus, background, canStopDraft, delivery, interruptReplies, noReply, UploadError, watchGroupTyping,
 } from "./delivery.ts";
 import type { execution } from "./execution.ts";
 import { log, logging } from "./logging.ts";
@@ -242,6 +242,8 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
         // A replay must not interrupt newer work or overwrite an edited upload.
         const pending = await chat.commit(async tx => {
           if (await tx.submissionByRequest(chat.id, requestId)) return;
+          if (message.type === "stop" && message.draftId !== undefined &&
+              !await canStopDraft(tx, chat.id, requestId, message.draftId)) return;
           return message.type === "upload" ? [] : interruptReplies(tx, chat.id, stop);
         }, context);
         if (!pending) return;

@@ -32,6 +32,13 @@ const firstChunk = { phase: "send", offset: 0, retries: 0 } as const;
 export const completed = { status: "terminal", outcome: { status: "completed", result: null } } as const;
 export const background = { ownership: { kind: "conversation" }, background: true } as const;
 
+export async function canStopDraft(tx: Tx, chat: ConversationId, requestId: string, draftId: number) {
+  // The first input identifies the draft across tool rounds. A replay after
+  // abort must finish the saved stop even though the run is no longer live.
+  const { run } = await tx.doc(LiveDoc, chat);
+  return run?.inputs[0] === draftId || (await tx.doc(PendingStops, chat))[requestId] !== undefined;
+}
+
 // Only an intentional stop or reset suppresses an aborted reply. Foreground
 // subagent submissions notify their tool and have no Telegram reply task.
 export async function interruptReplies(

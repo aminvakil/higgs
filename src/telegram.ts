@@ -13,7 +13,8 @@ export type Upload = { type: "upload"; content: string } & (
   | { kind: "video"; file: Video }
   | { kind: "photo"; file: PhotoSize }
 );
-export type OwnerMessage = { type: "input"; content: string } | { type: "new" | "stop" | "agents" } | Upload;
+export type OwnerMessage = { type: "input"; content: string } | { type: "new" | "agents" }
+  | { type: "stop"; draftId?: number } | Upload;
 
 export type GroupReply = { chatId: number; messageId: number; threadId?: number; addressed: boolean };
 export type MessageSource = GroupReply | { chatId?: never; messageId: number | string };
@@ -87,6 +88,12 @@ export function telegram(token: string, owner: number) {
   return {
     bot, owner,
     listen(receive: (source: MessageSource, message: OwnerMessage) => Promise<void>) {
+      bot.on("stopped_message_generation", ctx => {
+        const { chat, draft_id } = ctx.stoppedMessageGeneration;
+        if (chat.type !== "private" || chat.id !== owner) return;
+        if (!Number.isSafeInteger(draft_id) || draft_id === 0) throw new Error("Invalid Telegram draft ID");
+        return receive({ messageId: "draft:" + draft_id }, { type: "stop", draftId: draft_id });
+      });
       bot.on(["message:text", "message:photo", "message:video", "message:document"], async ctx => {
         const { chat, from, sender_chat, message_id, text } = ctx.message;
         if (from?.id !== owner || from.is_bot || sender_chat) return;
@@ -135,7 +142,7 @@ export function telegram(token: string, owner: number) {
         log("info", "Higgs is listening");
         while (!signal.aborted) {
           const updates = await bot.api.getUpdates({
-            offset, timeout: 30, allowed_updates: ["message"],
+            offset, timeout: 30, allowed_updates: ["message", "stopped_message_generation"],
           }, deadline(45_000));
           if (!Array.isArray(updates)) throw new Error("Invalid Telegram getUpdates result");
           // An empty response confirms the previous batch. After a week idle IDs can restart lower.
@@ -165,7 +172,7 @@ export function telegram(token: string, owner: number) {
       const key = JSON.stringify([id, blocks]);
       if (lastDraft?.key === key && Date.now() < lastDraft.refreshAt) return;
       const message = { blocks, skip_entity_detection: true };
-      if (await bot.api.sendRichMessageDraft(owner, id, message, {}, signal as ApiSignal) !== true) {
+      if (await bot.api.sendRichMessageDraft(owner, id, message, { can_stop: true }, signal as ApiSignal) !== true) {
         throw new Error("Invalid Telegram sendRichMessageDraft result");
       }
       // Telegram expires an idle draft after 30 seconds.

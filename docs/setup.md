@@ -137,7 +137,9 @@ without a model request, even while Higgs is working.
 
 Send `/stop` on its own to cancel active and queued requests in this chat,
 including work delegated to subagents. Higgs keeps the chat context, agent
-list and codemode store.
+list and codemode store. On supported Telegram clients, the **Stop** button
+on a live draft does the same thing. On Android, it replaces **Send** while
+the draft is active.
 
 Send `/new` on its own to stop the same work and start with an empty chat
 context, agent list and codemode store. Earlier messages stay in SQLite.
