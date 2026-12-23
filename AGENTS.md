@@ -1,15 +1,12 @@
 # Higgs
 
-Higgs is a single-owner Telegram assistant with persistent scheduling.
+This branch packages the published `@earendil-works/pi-roam` server as a Docker image.
 
-- Keep Higgs a thin wrapper around `@earendil-works/pi-durable`. Use its native tasks, timers, and SQLite storage.
-- Design and review for one user. Don’t optimize for multi-user traffic or synthetic bursts of concurrent uploads.
-- Don’t flag or fix race conditions or edge cases the owner is unlikely to encounter.
-- The server has a fast connection to Telegram. Don’t report issues that arise only on slow connections between Higgs and Telegram.
-- Telegram polling is sequential. The operator ensures one writer per `HIGGS_HOME`. Don’t add locks or queues for hypothetical concurrency.
-- Backward compatibility across versions is not required. Don’t add compatibility shims, migrations, or upgrade instructions.
-- Persist owner messages before acknowledging them. Preserve deduplication and recovery of schedules and pending replies across restarts.
-- Fail fast. Match errors by code, not message. Never silently fall back or report false success.
-- Use a rolling Docker base image tag, not a digest. Use the host’s `/etc/localtime`; don’t set `TZ` or install `tzdata`.
+- Use the stock `pi-roam server` command and documented configuration only.
+- Never patch, fork, monkey-patch, or depend on the internals of Pi Roam or its dependencies.
+- If upstream does not support a request, stop and ask. Do not work around it.
+- Do not add application code, plugins, or wrapper scripts unless explicitly requested.
+- Pin Pi Roam in `package.json` and commit the npm-generated `package-lock.json`.
+- Use a rolling Docker base image tag. Use the host’s `/etc/localtime`; don’t set `TZ` or install `tzdata`.
 - Never write tests. Run `npm run check` and verify changed behavior manually.
 - Do not change `README.md`. Put documentation in `docs/`.
