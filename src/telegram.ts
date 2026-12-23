@@ -1,6 +1,6 @@
 import { basename, sep } from "node:path";
 import { Bot, BotError, GrammyError, HttpError, InputFile, type Context, type Filter } from "grammy";
-import type { Document, Message, PhotoSize, Video } from "grammy/types";
+import type { Audio, Document, Message, PhotoSize, Video, Voice } from "grammy/types";
 import { awaitWithContext, BACKGROUND_CONTEXT as ctx, withAbortSignal } from "@earendil-works/chord/context";
 import { defineDoc, defineTool, type ConversationWatch, type Harness } from "@earendil-works/pi-durable";
 import { getOrThrow, type ExecutionEnv } from "@earendil-works/pi-durable/env";
@@ -11,6 +11,8 @@ import { liveState, progress } from "./progress.ts";
 export type Upload = { type: "upload"; content: string } & (
   | { kind: "document"; file: Document }
   | { kind: "video"; file: Video }
+  | { kind: "audio"; file: Audio }
+  | { kind: "voice"; file: Voice }
   | { kind: "photo"; file: PhotoSize }
 );
 export type OwnerMessage = { type: "input"; content: string } | { type: "new" | "agents" }
@@ -19,9 +21,11 @@ export type OwnerMessage = { type: "input"; content: string } | { type: "new" | 
 export type GroupReply = { chatId: number; messageId: number; threadId?: number; addressed: boolean };
 export type MessageSource = GroupReply | { chatId?: never; messageId: number | string };
 
-function input({ document, video, photo }: Message, content: string): OwnerMessage {
+function input({ document, video, audio, voice, photo }: Message, content: string): OwnerMessage {
   if (document) return { type: "upload", content, kind: "document", file: document };
   if (video) return { type: "upload", content, kind: "video", file: video };
+  if (audio) return { type: "upload", content, kind: "audio", file: audio };
+  if (voice) return { type: "upload", content, kind: "voice", file: voice };
   if (!photo) return { type: "input", content };
   const file = photo.reduce((a, b) => a.width * a.height >= b.width * b.height ? a : b);
   return { type: "upload", content, kind: "photo", file };
@@ -94,7 +98,9 @@ export function telegram(token: string, owner: number) {
         if (!Number.isSafeInteger(draft_id) || draft_id === 0) throw new Error("Invalid Telegram draft ID");
         return receive({ messageId: "draft:" + draft_id }, { type: "stop", draftId: draft_id });
       });
-      bot.on(["message:text", "message:photo", "message:video", "message:document"], async ctx => {
+      bot.on([
+        "message:text", "message:photo", "message:video", "message:audio", "message:voice", "message:document",
+      ], async ctx => {
         const { chat, from, sender_chat, message_id, text } = ctx.message;
         if (from?.id !== owner || from.is_bot || sender_chat) return;
         if (!Number.isSafeInteger(message_id) || message_id < 0) throw new Error("Invalid Telegram message ID");

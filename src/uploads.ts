@@ -10,9 +10,16 @@ const unavailable = "Telegram couldn't provide that attachment. Please resend it
 
 function filename({ kind, file }: Upload) {
   if (kind === "photo") return "photo.jpg";
-  const name = win32.basename(file.file_name ?? "").replace(/[\p{Cc}\p{Bidi_Control}]/gu, "_").trim();
-  const fallback = kind === "video" ? "video.mp4" : "document";
-  return !name || name === "." || name === ".." || Buffer.byteLength(name) > 255 ? fallback : name;
+  if (kind !== "voice") {
+    const name = win32.basename(file.file_name ?? "").replace(/[\p{Cc}\p{Bidi_Control}]/gu, "_").trim();
+    if (name && name !== "." && name !== ".." && Buffer.byteLength(name) <= 255) return name;
+  }
+  if (kind === "video") return "video.mp4";
+  if (kind === "document") return "document";
+  if (file.mime_type === "audio/mpeg") return `${kind}.mp3`;
+  if (file.mime_type === "audio/mp4") return `${kind}.m4a`;
+  if (file.mime_type === "audio/ogg" || kind === "voice") return `${kind}.ogg`;
+  return kind;
 }
 
 async function download(bot: Bot, file: Upload["file"], shutdown?: AbortSignal) {
