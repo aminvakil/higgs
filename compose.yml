@@ -1,0 +1,15 @@
+---
+name: higgs-roam
+
+services:
+  higgs:
+    build: .
+    restart: always
+    init: true
+    network_mode: host
+    volumes:
+      - home:/home/node
+      - /etc/localtime:/etc/localtime:ro
+
+volumes:
+  home:
