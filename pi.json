@@ -1,0 +1,5 @@
+{
+  "plugins": {
+    "sources": ["/app/plugins"]
+  }
+}

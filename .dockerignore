@@ -1,3 +1,8 @@
 *
 !package.json
 !package-lock.json
+!pi.json
+!plugins/telegram/package.json
+!plugins/telegram/plugin.json
+!plugins/telegram/README.md
+!plugins/telegram/*.ts
