@@ -4,7 +4,7 @@ import type { Audio, Document, Message, PhotoSize, Video, Voice } from "grammy/t
 import { awaitWithContext, BACKGROUND_CONTEXT as ctx, withAbortSignal } from "@earendil-works/chord/context";
 import { defineDoc, defineTool, type ConversationWatch, type Harness } from "@earendil-works/pi-durable";
 import { getOrThrow, type ExecutionEnv } from "@earendil-works/pi-durable/env";
-import { obj, str } from "@earendil-works/pi-schema";
+import { bool, obj, opt, str } from "@earendil-works/pi-schema";
 import { log } from "./logging.ts";
 import { liveState, progress } from "./progress.ts";
 
@@ -198,8 +198,9 @@ export function telegram(token: string, owner: number) {
       const message = await bot.api.sendRichMessage(chatId, { markdown: text }, options, signal as ApiSignal);
       confirm(message, "sendRichMessage", chatId);
     },
-    async sendFile(file: InputFile, signal: AbortSignal) {
-      confirm(await bot.api.sendDocument(owner, file, {}, signal as ApiSignal), "sendDocument");
+    async sendFile(file: InputFile, asPhoto: boolean, signal: AbortSignal) {
+      const method = asPhoto ? "sendPhoto" : "sendDocument";
+      confirm(await bot.api[method](owner, file, {}, signal as ApiSignal), method);
     },
   };
 }
@@ -322,7 +323,8 @@ export function outgoing(harness: Harness, client: ReturnType<typeof telegram>) 
       void watch.closed.then(() => draft?.stop());
     },
     send: (text: string, signal: AbortSignal, group?: GroupReply) => send(s => client.send(text, s, group), signal),
-    sendFile: (file: InputFile, signal?: AbortSignal) => send(s => client.sendFile(file, s), signal),
+    sendFile: (file: InputFile, asPhoto: boolean, signal?: AbortSignal) =>
+      send(s => client.sendFile(file, asPhoto, s), signal),
   };
 }
 
@@ -330,9 +332,14 @@ export function fileTool(env: ExecutionEnv, send: ReturnType<typeof outgoing>["s
   return defineTool({
     name: "send_file",
     callers: ["model"],
-    description: "Send a requested file from the workspace to the owner as a Telegram document (up to 50 MB).",
-    parameters: obj({ path: str() }),
-    async execute({ path }, _, context) {
+    description: "Send a requested workspace file to the owner's private Telegram chat. Defaults to a document (up to 50 MB).",
+    parameters: obj({
+      path: str(),
+      asPhoto: opt(bool({
+        description: "Send an image as an inline photo (up to 10 MB, width + height ≤ 10,000 px, aspect ratio ≤ 20:1). Omit to preserve the original.",
+      })),
+    }),
+    async execute({ path, asPhoto = false }, _, context) {
       const file = getOrThrow(await env.canonicalPath(path, context));
       if (!file.startsWith(env.cwd + sep)) throw new Error("Choose a regular file inside the workspace");
       const reader = getOrThrow(await env.openBinaryReader(file, { noFollow: true }, context));
@@ -346,10 +353,11 @@ export function fileTool(env: ExecutionEnv, send: ReturnType<typeof outgoing>["s
         }
       }
       try {
-        if (getOrThrow(await reader.info(context)).size > 50 * 1024 * 1024) {
-          throw new Error("Telegram bots can send files up to 50 MB.");
+        const limit = asPhoto ? 10 : 50;
+        if (getOrThrow(await reader.info(context)).size > limit * 1024 * 1024) {
+          throw new Error(`Telegram bots can send ${asPhoto ? "photos" : "files"} up to ${limit} MB.`);
         }
-        const until = await send(new InputFile(contents(), basename(file)), context.abortSignal);
+        const until = await send(new InputFile(contents(), basename(file)), asPhoto, context.abortSignal);
         if (until !== undefined) return { kind: "sleep", until };
         return { output: [{ type: "text", text: "Sent." }] };
       } finally {

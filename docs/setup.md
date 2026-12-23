@@ -51,12 +51,15 @@ a CSV and ask about it in the next message. Each attachment is a separate
 message, even in albums.
 
 Higgs saves the largest photo Telegram provides. To preserve the original,
-send it as a file. The Telegram Bot API lets Higgs download files up to 20 MB
-and send files up to 50 MB.
+send it as a file. Higgs can download files up to 20 MB.
 Uploads stay in per-message directories under `workspace/uploads/` across
 restarts and `/new`. The model receives the caption and workspace path. It
 can read text and, with a vision model, inspect images. The Docker sandbox
 includes `ffmpeg` so Higgs can extract frames or audio from videos.
+
+Ask Higgs to send an image as a photo to see it inline in your private chat
+(up to 10 MB). Telegram may compress photos. To keep the original, ask for a
+document instead (up to 50 MB).
 
 ## Telegram groups
 
