@@ -6,16 +6,7 @@ services:
     build: .
     restart: always
     init: true
-    ports:
-      - "127.0.0.1:8799:18799"
+    network_mode: host
     volumes:
       - ./.pi-roam:/home/node
       - /etc/localtime:/etc/localtime:ro
-
-  proxy:
-    image: alpine/socat
-    restart: always
-    network_mode: service:higgs
-    command:
-      - TCP-LISTEN:18799,fork,reuseaddr
-      - TCP:127.0.0.1:8799
