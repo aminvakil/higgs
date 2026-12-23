@@ -8,8 +8,5 @@ services:
     init: true
     network_mode: host
     volumes:
-      - home:/home/node
+      - ./.pi-roam:/home/node
       - /etc/localtime:/etc/localtime:ro
-
-volumes:
-  home:
