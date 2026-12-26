@@ -6,6 +6,9 @@ services:
     build: .
     restart: always
     init: true
+    command: ["pi-roam", "server", "--host", "0.0.0.0", "--public-host", "example.com"]
+    ports:
+      - "127.0.0.1:8799:8799"
     devices:
       - /dev/kvm:/dev/kvm:rw
     volumes:
