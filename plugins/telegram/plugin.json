@@ -1,7 +1,0 @@
-{
-  "name": "higgs.telegram",
-  "version": "0.1.0",
-  "title": "Telegram",
-  "description": "Chat with one private Pi Roam session from Telegram.",
-  "requires": ["pi.sessions"]
-}

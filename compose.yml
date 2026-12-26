@@ -7,7 +7,6 @@ services:
     restart: always
     init: true
     network_mode: host
-    env_file: .env
     volumes:
       - ./.pi-roam:/home/node
       - /etc/localtime:/etc/localtime:ro

@@ -1,7 +1,6 @@
 {
   "name": "higgs",
   "private": true,
-  "workspaces": ["plugins/telegram"],
   "scripts": {
     "check": "pi-roam --version"
   },
