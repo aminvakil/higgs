@@ -208,7 +208,9 @@ export async function openHiggs({ home, tools, models, agent, telegram, onReport
         // Passive commands and rejected uploads are durable without starting a model turn.
         const submission = message.type === "stop"
           ? await admitStop(tx, chat, requestId)
-          : await chat.admit(tx, message.type === "input" ? { ...message, requestId } : {
+          : await chat.admit(tx, message.type === "input" ? {
+            type: "input", content: message.content, requestId, whenBusy: group ? "followUp" : "steer",
+          } : {
             type: "write", requestId, entry: message.type === "new"
               ? { kind: ResetEntry.kind, head: "self" }
               : message.type === "upload-error" ? { kind: UploadError.kind, data: message }

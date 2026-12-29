@@ -101,6 +101,11 @@ the draft; the activity isn't saved as extra chat messages. Scheduled runs
 send only their final replies. In groups, Higgs shows a typing indicator in
 the originating chat or topic only for mentions, replies to Higgs and `/ask`.
 
+On clients that still show **Send** during a private draft, such as Telegram
+Desktop, send another message or attachment to steer Higgs without stopping it.
+Higgs picks it up after the current tool round and sends one combined reply.
+If Higgs finishes before another tool round, it answers the new message separately.
+
 ## Subagents
 
 Ask Higgs to delegate work to named subagents. For example:

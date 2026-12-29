@@ -1,6 +1,6 @@
 import { contentText } from "@earendil-works/pi-ai";
 import {
-  AssistantEntry, defineDoc, defineEntry, defineTask, InboxDoc, LiveDoc, ResetEntry,
+  AssistantEntry, defineDoc, defineEntry, defineTask, InboxDoc, LiveDoc, ResetEntry, ROOT_CONVERSATION_ID,
   type Conversation, type ConversationId, type EntryDraft, type EntryId, type Harness, type SubmissionId,
   type SubmissionRecord, type TaskId, type TaskInspection, type Tx,
 } from "@earendil-works/pi-durable";
@@ -189,18 +189,19 @@ export function delivery(harness: Harness, send: ReturnType<typeof outgoing>["se
           if (input.reason === "aborted") return completed;
         }
         // A steer and the original input can settle with the same final answer.
-        if (task.input.agent && input.type === "input" && input.status === "done") {
-          const reported = await tx.doc(Reported, input.conversationId);
-          if (reported.answers.includes(input.answer)) return completed;
-          reported.answers.push(input.answer);
-        }
-        if (input.status === "unanswered") {
-          if (task.input.agent) {
+        if (input.type === "input" && (input.conversationId === ROOT_CONVERSATION_ID || task.input.agent)) {
+          if (input.status === "done") {
+            const reported = await tx.doc(Reported, input.conversationId);
+            if (reported.answers.includes(input.answer)) return completed;
+            reported.answers.push(input.answer);
+          } else {
             // Only the first input reports a shared failure. Identical reasons alone
             // don't identify a run, especially after a queued follow-up starts.
             const { runFailure } = await tx.doc(LiveDoc, input.conversationId);
             if (runFailure && runFailure.inputs.indexOf(input.id) > 0) return completed;
           }
+        }
+        if (input.status === "unanswered") {
           log("error", "Input unanswered", { submission: input.id, reason: input.reason });
         }
         // Only settled replies take a place in Telegram's send order.
