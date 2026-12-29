@@ -12,4 +12,4 @@ Higgs is a single-owner Telegram assistant with persistent scheduling.
 - Fail fast. Match errors by code, not message. Never silently fall back or report false success.
 - Use a rolling Docker base image tag, not a digest. Use the host’s `/etc/localtime`; don’t set `TZ` or install `tzdata`.
 - Never write tests. Run `npm run check` and verify changed behavior manually.
-- Do not change `README.md`. Put documentation in `docs/`.
+- Do not change `README.md`. Document only what users need for initial setup in `docs/setup.md`. Don’t document features, usage, or internals. Read the code to understand how Higgs works.
