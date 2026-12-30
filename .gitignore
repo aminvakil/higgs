@@ -1,4 +1,5 @@
 node_modules/
-.pi/
+.pi-roam/
 .sandbox/
+.sandbox-ssh/
 .env

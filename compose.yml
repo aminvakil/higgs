@@ -1,19 +1,21 @@
 ---
+name: higgs-roam
+
 services:
   higgs:
     image: ghcr.io/aminvakil/higgs:latest
     restart: always
     init: true
-    env_file: .env
+    command: ["pi-roam", "server", "--host", "0.0.0.0", "--public-host", "example.com"]
     network_mode: service:sandbox
-    environment:
-      HIGGS_SANDBOX: 127.0.0.1
     depends_on:
       sandbox:
         condition: service_healthy
         restart: true
+    devices:
+      - /dev/kvm:/dev/kvm:rw
     volumes:
-      - ./.pi:/home/node/.pi
+      - ./.pi-roam:/home/node
       - /etc/localtime:/etc/localtime:ro
 
   sandbox:
@@ -21,9 +23,11 @@ services:
     restart: always
     init: true
     cap_drop: [NET_RAW]
+    ports:
+      - "127.0.0.1:8799:8799"
     volumes:
       - ./.sandbox:/home/devel
-      - ./.pi/db:/history:ro
+      - ./.sandbox-ssh:/etc/ssh
       - /etc/localtime:/etc/localtime:ro
     healthcheck:
       test: ["CMD", "test", "-s", "/run/sshd.pid"]
