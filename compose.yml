@@ -7,10 +7,31 @@ services:
     restart: always
     init: true
     command: ["pi-roam", "server", "--host", "0.0.0.0", "--public-host", "example.com"]
-    ports:
-      - "127.0.0.1:8799:8799"
+    network_mode: service:sandbox
+    depends_on:
+      sandbox:
+        condition: service_healthy
+        restart: true
     devices:
       - /dev/kvm:/dev/kvm:rw
     volumes:
       - ./.pi-roam:/home/node
       - /etc/localtime:/etc/localtime:ro
+
+  sandbox:
+    build:
+      context: .
+      dockerfile: Dockerfile.sandbox
+    restart: always
+    init: true
+    cap_drop: [NET_RAW]
+    ports:
+      - "127.0.0.1:8799:8799"
+    volumes:
+      - ./.sandbox:/home/devel
+      - /etc/localtime:/etc/localtime:ro
+    healthcheck:
+      test: ["CMD", "test", "-s", "/run/sshd.pid"]
+      interval: 5s
+      start_interval: 1s
+      start_period: 10s
