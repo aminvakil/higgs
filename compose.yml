@@ -3,7 +3,7 @@ name: higgs-roam
 
 services:
   higgs:
-    build: .
+    image: ghcr.io/aminvakil/higgs:latest
     restart: always
     init: true
     command: ["pi-roam", "server", "--host", "0.0.0.0", "--public-host", "example.com"]
@@ -19,9 +19,7 @@ services:
       - /etc/localtime:/etc/localtime:ro
 
   sandbox:
-    build:
-      context: .
-      dockerfile: Dockerfile.sandbox
+    image: ghcr.io/aminvakil/higgs-sandbox:latest
     restart: always
     init: true
     cap_drop: [NET_RAW]
